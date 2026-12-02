@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.omo/
+.audit/
+local-tools/
+media-tools/ffmpeg.exe
+media-tools/yt-dlp.exe
+media-tools/_internal/

@@ -1,0 +1,274 @@
+import { PCMRecorder, encodeWav } from './pcm-recorder.mjs';
+import { AudioCapture } from './audio-capture.mjs';
+import { createRecordingStage, stageClock } from './stage.mjs';
+import { createKeepCard } from './keep-card.mjs';
+
+const names = { microphone: '这台电脑的麦克风', system: '电脑里的声音', both: '麦克风 + 电脑声音', device: '密盒', xiaomi: '小米遥控器' };
+const active = phase => phase === 'recording' || phase === 'paused';
+const elapsed = clock => clock.seconds + (clock.since === null ? 0 : (performance.now() - clock.since) / 1000);
+const newClock = () => ({ seconds: 0, since: null });
+function setClock(clock, running) {
+  clock.seconds = elapsed(clock);
+  clock.since = running ? performance.now() : null;
+}
+
+export function installRecording({ api, status, refresh, discardSaved, deviceCommand }) {
+  const $ = id => document.getElementById(id);
+  const record = $('record'), source = $('capture-source'), player = $('player');
+  const imported = item => document.dispatchEvent(new CustomEvent('beanpod-imported', { detail: { id: item.id } }));
+  const keep = createKeepCard(discardSaved, imported);
+  let local = null;
+  let remote = { connected: false, phase: 'idle', marks: [], clock: newClock() };
+  let timer;
+  const stage = createRecordingStage({
+    onPause: () => togglePause(), onResume: () => togglePause(), onFinish: finish,
+    onMark: mark, onVocabulary: () => api.openSettings('vocabulary'), onError: error => status(error.message)
+  });
+  function current() {
+    if (local) return local;
+    return active(remote.phase) ? remote : null;
+  }
+  function appendTranscript(session, result, start) {
+    session.segments ||= [];
+    if (result.segments?.length) session.segments.push(...result.segments.map(segment => ({ ...segment, start: start + segment.start, ...(Number.isFinite(segment.end) ? { end: start + segment.end } : {}) })));
+    else if (result.text) session.segments.push({ start, text: result.text });
+    if (result.speakers) session.speakers = result.speakers;
+    render();
+  }
+  function render() {
+    const session = current();
+    const phase = session?.phase || 'idle';
+    const mode = session === remote ? 'device' : local?.mode;
+    const seconds = session ? elapsed(session.clock) : 0;
+    if (!session) clearInterval(timer);
+    source.disabled = Boolean(session);
+    source.options[0].textContent = '自动 · ' + (remote.connected ? '密盒' : '麦克风');
+    record.disabled = phase === 'saving';
+    record.textContent = active(phase) ? stageClock(seconds) + (phase === 'paused' ? '　已暂停' : '　录音中') :
+      ({ requesting: '取消录音', saving: '正在保存录音…', retry: '重试保存录音' })[phase] || '开始录音';
+    record.title = active(phase) ? '回到录音舞台' : record.textContent;
+    const blockPlayer = local && ['system', 'both'].includes(mode) && ['requesting', 'recording', 'paused'].includes(phase);
+    player.controls = !blockPlayer;
+    if (blockPlayer && !player.paused) player.pause();
+    stage.update({
+      phase: active(phase) || phase === 'saving' ? phase : 'idle', sourceKind: mode, canPause: mode !== 'xiaomi', sourceName: local?.sourceName || names[mode],
+      elapsed: seconds, levels: local?.levels || remote.levels || [], levelTotal: local?.levelTotal || remote.levelTotal || 0, marks: local?.marks || remote.marks || [],
+      segments: local?.segments || remote.segments || [], speakers: local?.speakers || remote.speakers || {}, canMark: true, note: mode === 'xiaomi' ? (phase === 'paused' ? '已暂停。按住语音键继续，在录音舞台按确认键（回车）结束并保存。' : local?.note || '正在等待遥控器传送声音…') : mode === 'device' ? remote.note || '没开实时转写，这里不出字，声音也画不出来。录音照常在录。' : local?.note || '录完后，可以在录音详情中转写并整理成纪要。'
+    });
+    document.dispatchEvent(new CustomEvent('beanpod-recording-state', { detail: {
+      phase, elapsed: seconds, source: mode || source.value, sourceName: local?.sourceName || names[mode] || source.selectedOptions[0]?.textContent || '',
+      deviceConnected: remote.connected, withSystem: ['system', 'both'].includes(source.value), canPause: mode !== 'xiaomi', level: local?.latestLevel || local?.levels?.at(-1) || remote.levels?.at(-1) || 0
+    } }));
+  }
+  document.addEventListener('beanpod-notch-state-request', render);
+  function startTicks() {
+    clearInterval(timer);
+    timer = setInterval(() => {
+      if (local?.phase === 'recording') {
+        local.levels.push(local.audio.level());
+        if (local.levels.length > 512) local.levels.shift();
+        local.levelTotal++;
+      }
+      render();
+    }, 100);
+  }
+  function togglePause() {
+    if (!local) return deviceCommand(remote.phase === 'paused' ? 'start' : 'pause');
+    if (!active(local.phase)) return;
+    const resume = local.phase === 'paused';
+    if (resume) local.recorder.resume(); else local.recorder.pause();
+    setClock(local.clock, resume);
+    local.phase = resume ? 'recording' : 'paused';
+    render();
+  }
+  function mark() {
+    if (!local && remote.phase === 'recording') {
+      return api.markDeviceRecording(elapsed(remote.clock)).then(marks => { remote.marks = marks; render(); }).catch(fail);
+    }
+    if (local?.phase !== 'recording') return;
+    const seconds = elapsed(local.clock);
+    if (!local.marks.length || seconds - local.marks.at(-1) >= 2) local.marks.push(seconds);
+    render();
+  }
+  function finish() {
+    if (!local) return deviceCommand('stop');
+    if (!active(local.phase)) return;
+    setClock(local.clock, false);
+    local.phase = 'saving';
+    render();
+    if (local.mode === 'xiaomi') local.stopRemote?.();
+    if (local.recorder.state !== 'inactive') local.recorder.stop();
+    void local.audio.close();
+  }
+  async function save(session) {
+    session.phase = 'saving';
+    render();
+    let item;
+    try { item = await api.saveCapture(session.bytes, session.clock.seconds, session.mode, session.marks); }
+    catch (error) {
+      session.phase = 'retry'; render();
+      status('录音保存失败，可重试：' + error.message);
+      return;
+    }
+    session.bytes = null;
+    local = null;
+    render();
+    if (item.askKeep) keep.show(item, names[session.mode]); else imported(item);
+    if (active(remote.phase)) stage.open();
+    status('录音已保存。');
+    await refresh();
+  }
+  function fail(error) { status('操作失败：' + error.message); }
+  async function start(mode) {
+    keep.dismiss();
+    const session = { mode, phase: 'requesting', marks: [], segments: [], levels: [], levelTotal: 0, clock: newClock() };
+    local = session;
+    const audio = new AudioCapture(mode, () => { if (local !== session) return; if (active(session.phase)) finish(); else void audio.close(); });
+    session.audio = audio;
+    render();
+    try {
+      let display;
+      if (mode !== 'microphone') {
+        if (!api.armSystemCapture(true)) throw new Error('无法申请系统音频');
+        display = navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+      }
+      await audio.open(display);
+      if (session !== local || audio.closed) return;
+      const recorder = new PCMRecorder(audio, { onClip(bytes, start) {
+        if (!session.liveEnabled || session.liveBusy || !api.liveTranscribe) return;
+        session.liveBusy = true;
+        void api.liveTranscribe(bytes).then(result => {
+          if (local === session) appendTranscript(session, result, start);
+        }).catch(error => status('实时转写失败：' + error.message)).finally(() => { session.liveBusy = false; });
+      } });
+      recorder.onlimit = () => { status('已达到单次录音容量限制，正在保存。'); finish(); };
+      session.liveEnabled = Boolean((await api.capturePreferences?.())?.liveEnabled);
+      if (session.liveEnabled) session.note = '正在实时转写…';
+      if (local !== session || audio.closed) return;
+      session.recorder = recorder;
+      const chunks = [];
+      let size = 0;
+      recorder.ondataavailable = event => {
+        if (!event.data.size) return;
+        chunks.push(event.data);
+        size += event.data.size;
+        if (size > 240 * 1024 * 1024 && active(session.phase)) finish();
+      };
+      recorder.onstop = async () => {
+        try {
+          setClock(session.clock, false);
+          await audio.close();
+          session.bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
+          if (!session.bytes.length) { local = null; render(); status('录音失败，没有收到音频数据。'); return; }
+          await save(session);
+        } catch (error) { fail(error); }
+      };
+      recorder.onerror = event => {
+        status('录音中断：' + (event.error?.message || '音频来源不可用'));
+        if (active(session.phase)) finish();
+      };
+      recorder.start(1000);
+      session.phase = 'recording';
+      setClock(session.clock, true); render(); startTicks();
+      status('正在录音。');
+    } catch (error) {
+      await audio.close();
+      if (local === session) { local = null; render(); fail(error); }
+    } finally { if (!local || local === session) api.armSystemCapture(false); }
+  }
+  function activate() {
+    if (local?.phase === 'retry') return save(local).catch(fail);
+    if (local?.phase === 'requesting') {
+      api.armSystemCapture(false); void local.audio.close(); local = null; render(); status('录音已取消。'); return;
+    }
+    if (current()) { stage.open(); return; }
+    if (source.value === 'auto' && remote.connected) return deviceCommand('start');
+    return start(source.value === 'auto' ? 'microphone' : source.value);
+  }
+  function remoteStart(name, stopRemote) {
+    if (local?.mode === 'xiaomi' && local.phase === 'paused') {
+      local.recorder.resume(); local.phase = 'recording'; setClock(local.clock, true); render(); return;
+    }
+    if (current()) { status('先结束当前录音，再使用遥控器。'); stopRemote(); return; }
+    keep.dismiss();
+    const session = { mode: 'xiaomi', sourceName: name, stopRemote, phase: 'recording', marks: [], segments: [], levels: [], levelTotal: 0, clock: newClock(), latestLevel: 0 };
+    session.audio = { context: { sampleRate: 16000 }, level: () => session.latestLevel, close: async () => {} };
+    session.recorder = new PCMRecorder(session.audio, { onClip(bytes, start) {
+      if (!session.liveEnabled || session.liveBusy || !api.liveTranscribe) return;
+      session.liveBusy = true;
+      void api.liveTranscribe(bytes).then(result => { if (local === session) appendTranscript(session, result, start); }).catch(error => status(error.message)).finally(() => { session.liveBusy = false; });
+    } });
+    session.recorder.state = 'recording';
+    session.recorder.onlimit = () => { status('已达到单次录音容量限制，正在保存。'); finish(); };
+    session.recorder.ondataavailable = event => { session.blob = event.data; };
+    session.recorder.onstop = async () => {
+      try {
+        session.bytes = new Uint8Array(await session.blob.arrayBuffer()); session.blob = null;
+        if (session.bytes.length <= 44) { local = null; render(); status('遥控器没有传来可保存的声音。'); return; }
+        await save(session);
+      } catch (error) { fail(error); }
+    };
+    local = session; setClock(session.clock, true); render(); startTicks();
+    void api.capturePreferences?.().then(prefs => { session.liveEnabled = Boolean(prefs.liveEnabled); if (session.liveEnabled) session.note = '正在实时转写…'; render(); }).catch(fail);
+  }
+  const stopLiveEvents = api.onDeviceEvent?.(message => {
+    if (message.type === 'live-error') { remote.note = '实时转写暂不可用：' + message.message; render(); return; }
+    if (message.type !== 'live-audio' || !active(remote.phase) || local || remote.liveBusy) return;
+    const session = remote; session.liveBusy = true; session.note = '正在实时转写…';
+    void (async () => {
+      session.decoder ||= new AudioContext({ sampleRate: 16000 });
+      const decoded = await session.decoder.decodeAudioData(message.bytes.buffer.slice(message.bytes.byteOffset, message.bytes.byteOffset + message.bytes.byteLength));
+      if (remote !== session) return;
+      const samples = decoded.getChannelData(0), pcm = Int16Array.from(samples, value => Math.round(Math.max(-1, Math.min(1, value)) * (value < 0 ? 32768 : 32767)));
+      session.levels ||= []; session.levelTotal ||= 0;
+      for (let i = 0; i < samples.length; i += 1600) {
+        const chunk = samples.subarray(i, i + 1600), power = chunk.reduce((sum, value) => sum + value * value, 0) / Math.max(1, chunk.length);
+        session.levels.push(Math.min(1, Math.sqrt(power) * 4)); session.levelTotal++;
+      }
+      session.levels = session.levels.slice(-512); render();
+      const result = await api.liveTranscribe(encodeWav([pcm], decoded.sampleRate));
+      if (remote === session) appendTranscript(session, result, message.start);
+    })().catch(error => { if (remote === session) { session.note = '实时转写失败：' + error.message; render(); } }).finally(() => { session.liveBusy = false; });
+  });
+  record.onclick = activate;
+  source.onchange = () => { $('capture-notice').hidden = !['system', 'both'].includes(source.value); render(); };
+  player.addEventListener('play', () => { if (!player.controls) player.pause(); });
+  document.addEventListener('keydown', event => {
+    if (event.isComposing || event.repeat || (!event.ctrlKey && !event.metaKey) || event.shiftKey || event.altKey) return;
+    const key = event.key.toLowerCase();
+    if (![',', 'r', 'd', '.', 'l'].includes(key)) return;
+    event.preventDefault();
+    if (key === ',') { void api.openSettings().catch(fail); return; }
+    if (key === 'r' && !current()) return activate();
+    if (!active(current()?.phase)) return;
+    if (key === 'r') togglePause();
+    if (key === 'd') mark();
+    if (key === '.') finish();
+    if (key === 'l') stage.isOpen() ? stage.collapse() : stage.open();
+  });
+  window.addEventListener('unload', () => { clearInterval(timer); stopLiveEvents?.(); void remote.decoder?.close(); keep.dismiss(); stage.destroy(); void local?.audio.close(); });
+  render();
+  return {
+    remoteStart,
+    remoteSamples(samples) {
+      if (local?.mode !== 'xiaomi' || local.phase !== 'recording') return;
+      local.latestLevel = Math.min(1, Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / Math.max(1, samples.length)) * 4);
+      local.recorder.addSamples(samples);
+    },
+    remoteEnd() { if (local?.mode === 'xiaomi' && local.phase === 'recording') togglePause(); },
+    remoteFinish() { if (local?.mode !== 'xiaomi' || !active(local.phase)) return false; finish(); return true; },
+    imported(item) { if (item.alreadyImported) return; if (item.askKeep) keep.show(item, '密盒'); else imported(item); },
+    hasUnsavedCapture: () => Boolean(local),
+    deviceState(connected, phase) {
+      if (!connected || !active(phase)) { void remote.decoder?.close(); remote = { connected, phase: 'idle', marks: [], clock: newClock() }; }
+      else if (remote.phase !== phase) {
+        remote.connected = connected;
+        remote.phase = phase; setClock(remote.clock, phase === 'recording');
+        const session = remote;
+        void api.capturePreferences?.().then(prefs => { if (remote === session && prefs.liveEnabled && !session.note) { session.note = '正在等待密盒实时音频…'; render(); } }).catch(fail);
+        startTicks();
+      }
+      render();
+    }
+  };
+}

@@ -1,0 +1,262 @@
+import { promises as fs, constants } from 'node:fs';
+import path from 'node:path';
+import { randomUUID, randomInt } from 'node:crypto';
+
+const epoch = Date.UTC(2001, 0, 1);
+const queues = new Map();
+const extensions = new Set(['.wav', '.ogg', '.mp3', '.m4a', '.aac', '.flac', '.webm', '.mp4']);
+const editable = new Set(['title', 'titleEdited', 'transcript', 'summary', 'sections', 'todos', 'tags', 'people', 'analyzedBy', 'transcribedBy', 'starred', 'duration', 'segments', 'speakers', 'marks', 'notes', 'translation', 'study', 'studyMode', 'scene', 'sceneLocked', 'source', 'sourceURL', 'platform']);
+
+export function swiftDateToISO(value) {
+  return value == null ? null : new Date(epoch + value * 1000).toISOString();
+}
+
+function idValue(id) {
+  if (!Number.isInteger(id) || id < 0 || id > 0xffffffff) throw new Error('Invalid recording ID');
+  return id;
+}
+
+function basename(name) {
+  if (typeof name !== 'string' || !name || /[\\/:\x00-\x1f]/.test(name) || name === '.' || name === '..' || /[. ]$/.test(name)) throw new Error('Unsafe library filename');
+  return name;
+}
+
+async function regularFile(file) {
+  const info = await fs.lstat(file);
+  if (!info.isFile() || info.isSymbolicLink()) throw new Error('Expected a regular file');
+  return info;
+}
+
+export function validate(records) {
+  if (!Array.isArray(records)) throw new Error('library.json must contain an array');
+  const ids = new Set();
+  for (const record of records) {
+    if (!record || typeof record !== 'object' || Array.isArray(record)) throw new Error('Invalid recording');
+    idValue(record.id);
+    if (ids.has(record.id)) throw new Error('Duplicate recording ID');
+    ids.add(record.id);
+    if (record.audioFile != null) basename(record.audioFile);
+  }
+  return records;
+}
+
+export class RecordingLibrary {
+  constructor(rootDir) {
+    if (typeof rootDir !== 'string' || !path.isAbsolute(rootDir)) throw new Error('Library directory must be absolute');
+    this.rootDir = path.resolve(rootDir);
+  }
+
+  async root() {
+    await fs.mkdir(this.rootDir, { recursive: true });
+    return fs.realpath(this.rootDir);
+  }
+
+  async read(root) {
+    const file = path.join(root, 'library.json');
+    try {
+      await regularFile(file);
+      return validate(JSON.parse(await fs.readFile(file, 'utf8')));
+    } catch (error) {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    }
+  }
+
+  async withLock(operation) {
+    const root = await this.root();
+    const previous = queues.get(root) ?? Promise.resolve();
+    const pending = previous.catch(() => {}).then(async () => {
+      const lock = path.join(root, '.library-write-lock');
+      try { await fs.mkdir(lock); } catch (error) {
+        if (error.code === 'EEXIST') throw new Error('Library is busy. A stale .library-write-lock must be inspected before removal.');
+        throw error;
+      }
+      try {
+        return structuredClone(await operation(root));
+      } finally { await fs.rmdir(lock); }
+    });
+    queues.set(root, pending);
+    try { return await pending; }
+    finally { if (queues.get(root) === pending) queues.delete(root); }
+  }
+
+  async mutate(operation) {
+    return this.withLock(async root => {
+      const records = await this.read(root);
+      const result = await operation(records, root);
+      validate(records);
+      const temporary = path.join(root, `.library-${randomUUID()}.tmp`);
+      try {
+        const handle = await fs.open(temporary, 'wx', 0o600);
+        try { await handle.writeFile(JSON.stringify(records, null, 2) + '\n'); await handle.sync(); }
+        finally { await handle.close(); }
+        await fs.rename(temporary, path.join(root, 'library.json'));
+      } finally { await fs.rm(temporary, { force: true }); }
+      return result;
+    });
+  }
+
+  async list() { return this.read(await this.root()); }
+  async get(id) {
+    idValue(id);
+    const record = (await this.list()).find(item => item.id === id);
+    if (!record) throw new Error('Recording not found');
+    return record;
+  }
+
+  async update(id, patch, { checkSource = false, sourceTranscript, preserveAnalysis = false } = {}) {
+    idValue(id);
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('Invalid recording patch');
+    for (const key of Object.keys(patch)) if (!editable.has(key)) throw new Error(`Field cannot be edited: ${key}`);
+    const copy = JSON.parse(JSON.stringify(patch));
+    if ('title' in copy && typeof copy.title !== 'string') throw new Error('Title must be text');
+    if ('transcript' in copy && typeof copy.transcript !== 'string') throw new Error('Transcript must be text');
+    if ('duration' in copy && (!Number.isFinite(copy.duration) || copy.duration < 0)) throw new Error('Invalid duration');
+    for (const key of ['summary', 'analyzedBy', 'transcribedBy', 'notes', 'source', 'sourceURL', 'platform']) {
+      if (key in copy && typeof copy[key] !== 'string') throw new Error(`${key} must be text`);
+    }
+    for (const key of ['titleEdited', 'starred', 'studyMode', 'sceneLocked']) {
+      if (key in copy && typeof copy[key] !== 'boolean') throw new Error(`${key} must be boolean`);
+    }
+    for (const key of ['tags', 'people', 'speakers']) {
+      if (key in copy && (!Array.isArray(copy[key]) || !copy[key].every(item => typeof item === 'string'))) throw new Error(`${key} must be a list of text`);
+    }
+    if ('sections' in copy && (!Array.isArray(copy.sections) || !copy.sections.every(section => section && typeof section.heading === 'string' && Array.isArray(section.items) && section.items.every(item => typeof item === 'string')))) throw new Error('Invalid sections');
+    if ('todos' in copy && (!Array.isArray(copy.todos) || !copy.todos.every(todo => todo && typeof todo.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(todo.id) && typeof todo.text === 'string' && typeof todo.done === 'boolean'))) throw new Error('Invalid todos');
+    if ('segments' in copy && (!Array.isArray(copy.segments) || !copy.segments.every((segment, index, all) => segment && Number.isFinite(segment.start) && segment.start >= 0 && (index === 0 || segment.start >= all[index - 1].start) && typeof segment.text === 'string' && (segment.clean == null || typeof segment.clean === 'string') && (segment.speaker == null || Number.isInteger(segment.speaker) && segment.speaker >= 0) && (segment.end == null || Number.isFinite(segment.end) && segment.end >= segment.start)))) throw new Error('Invalid segments');
+    if ('marks' in copy && (!Array.isArray(copy.marks) || !copy.marks.every(mark => Number.isFinite(mark) && mark >= 0))) throw new Error('Invalid marks');
+    if ('scene' in copy && copy.scene !== null && !['meeting', 'interview', 'sales', 'talk', 'call', 'media', 'conference', 'lesson', 'memo', 'other'].includes(copy.scene)) throw new Error('Invalid scene');
+    for (const key of ['translation', 'study']) if (key in copy && copy[key] !== null && (typeof copy[key] !== 'object' || Array.isArray(copy[key]))) throw new Error(`Invalid ${key}`);
+    return this.mutate(records => {
+      const record = records.find(item => item.id === id);
+      if (!record) throw new Error('Recording not found');
+      if (checkSource && record.transcript !== sourceTranscript) throw new Error('正文已修改，结果已丢弃');
+      if ('transcript' in copy && copy.transcript !== (record.transcript ?? '') && Array.isArray(record.segments) && record.segments.length && !('segments' in copy)) {
+        throw new Error('请通过分句编辑修改带分句时间戳的文字稿，以保留分句信息');
+      }
+      if (preserveAnalysis) {
+        if (record.titleEdited || !copy.title) delete copy.title;
+        if (record.tagsEdited) delete copy.tags;
+        if (copy.todos) {
+          const completed = new Set((record.todos || []).filter(todo => todo.done).map(todo => todo.text));
+          copy.todos = copy.todos.map(todo => ({ ...todo, done: completed.has(todo.text) }));
+        }
+      }
+      const changedText = 'transcript' in copy && copy.transcript !== (record.transcript ?? '');
+      const changedSegments = 'segments' in copy && JSON.stringify(copy.segments) !== JSON.stringify(record.segments || []);
+      if (changedText || changedSegments) { delete record.translation; delete record.study; }
+      Object.assign(record, copy);
+      return record;
+    });
+  }
+
+  async toggleTodo(id, todoId) {
+    idValue(id);
+    if (typeof todoId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(todoId)) throw new Error('Invalid todo ID');
+    return this.mutate(records => {
+      const record = records.find(item => item.id === id);
+      if (!record) throw new Error('Recording not found');
+      const todo = Array.isArray(record.todos) ? record.todos.find(item => item?.id === todoId) : null;
+      if (!todo || typeof todo.done !== 'boolean') throw new Error('Todo not found or invalid');
+      todo.done = !todo.done;
+      return record;
+    });
+  }
+
+  async toggleStar(id) {
+    idValue(id);
+    return this.mutate(records => {
+      const record = records.find(item => item.id === id);
+      if (!record) throw new Error('Recording not found');
+      if (record.starred != null && typeof record.starred !== 'boolean') throw new Error('Invalid star state');
+      record.starred = !record.starred;
+      return record;
+    });
+  }
+
+  async newRecord(records, root, metadata) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const id = randomInt(1, 0x100000000);
+      if (records.some(record => record.id === id)) continue;
+      const entries = await fs.readdir(root);
+      if (entries.some(name => name.startsWith(`${id}.`))) continue;
+      return { id, size: 0, date: (Date.now() - epoch) / 1000, duration: 0, downloaded: true, onDevice: false, ...metadata };
+    }
+    throw new Error('Could not allocate recording ID');
+  }
+
+  async importNote(text, { title = '文字笔记', inboxPending = false, origin = '文字笔记', duration = 0, rawTranscript, typedInto } = {}) {
+    if (typeof origin !== 'string' || !Number.isFinite(duration) || duration < 0 || [rawTranscript, typedInto].some(value => value !== undefined && typeof value !== 'string')) throw new Error('Invalid note metadata');
+    if (typeof text !== 'string' || typeof title !== 'string') throw new Error('Note and title must be text');
+    return this.mutate(async (records, root) => {
+      const record = await this.newRecord(records, root, { title, transcript: text, textOnly: true, origin, duration, ...(rawTranscript === undefined ? {} : { rawTranscript }), ...(typedInto === undefined ? {} : { typedInto }), ...(inboxPending ? {inboxPending:true} : {}) });
+      records.unshift(record);
+      return record;
+    });
+  }
+
+  async importAudio(sourcePath, { title = path.basename(sourcePath), duration = 0, origin = '导入', recordedAt = null, marks = [], cardDevice, cardFile, inboxPending = false, transcript, rawTranscript, typedInto } = {}) {
+    if ([transcript, rawTranscript, typedInto].some(value => value !== undefined && typeof value !== 'string')) throw new Error('Invalid dictation metadata');
+    if (!path.isAbsolute(sourcePath)) throw new Error('Audio path must be absolute');
+    if (typeof title !== 'string' || typeof origin !== 'string' || !Number.isFinite(duration) || duration < 0) throw new Error('Invalid audio metadata');
+    if (recordedAt !== null && (!Number.isFinite(recordedAt) || !Number.isFinite(new Date(recordedAt).getTime()))) throw new Error('Invalid recording date');
+    if (!Array.isArray(marks) || !marks.every(mark => Number.isFinite(mark) && mark >= 0 && mark <= duration + 1)) throw new Error('Invalid recording marks');
+    if (cardDevice !== undefined && (typeof cardDevice !== 'string' || !cardDevice || cardDevice.length > 512 || typeof cardFile !== 'string' || !cardFile || cardFile.length > 240)) throw new Error('Invalid card metadata');
+    const extension = path.extname(sourcePath).toLowerCase();
+    if (!extensions.has(extension)) throw new Error('Unsupported audio extension');
+    const info = await regularFile(sourcePath);
+    if (info.size > 0xffffffff) throw new Error('Audio exceeds Mac library size limit');
+    return this.mutate(async (records, root) => {
+      const record = await this.newRecord(records, root, { title, duration, origin, textOnly: false, ...(transcript === undefined ? {} : { transcript }), ...(rawTranscript === undefined ? {} : { rawTranscript }), ...(typedInto === undefined ? {} : { typedInto }), ...(inboxPending ? {inboxPending:true} : {}), marks: [...marks], ...(cardDevice === undefined ? {} : { cardDevice, cardFile }), ...(recordedAt === null ? {} : { date: (recordedAt - epoch) / 1000 }) });
+      record.audioFile = `${record.id}${extension}`;
+      await fs.copyFile(sourcePath, path.join(root, record.audioFile), constants.COPYFILE_EXCL);
+      record.size = (await fs.stat(path.join(root, record.audioFile))).size;
+      records.unshift(record);
+      return record;
+    });
+  }
+
+  async audioPath(id) {
+    const record = await this.get(id);
+    if (record.textOnly) throw new Error('Recording has no audio');
+    const root = await this.root();
+    const names = record.audioFile ? [basename(record.audioFile)] : [`${record.id}.wav`, `${record.id}.ogg`];
+    for (const [index, name] of names.entries()) {
+      const file = path.join(root, name);
+      try {
+        await regularFile(file);
+        return file;
+      } catch (error) {
+        if (error.code !== 'ENOENT' || index === names.length - 1) throw error;
+      }
+    }
+  }
+
+  async exportAudio(id, destinationPath) {
+    if (!path.isAbsolute(destinationPath)) throw new Error('Export path must be absolute');
+    await fs.copyFile(await this.audioPath(id), destinationPath, constants.COPYFILE_EXCL);
+    return destinationPath;
+  }
+
+  async exportNote(id, destinationPath, { format = 'md' } = {}) {
+    if (!path.isAbsolute(destinationPath)) throw new Error('Export path must be absolute');
+    if (!['md', 'txt'].includes(format)) throw new Error('Unsupported note format');
+    const record = await this.get(id);
+    const title = record.title || `录音 ${record.id}`;
+    const blocks = [format === 'md' ? `# ${title}` : title, record.summary];
+    for (const section of record.sections ?? []) {
+      if (typeof section?.heading !== 'string' || !Array.isArray(section.items)) continue;
+      const items = section.items.filter(item => typeof item === 'string');
+      blocks.push([format === 'md' ? `## ${section.heading}` : section.heading, ...items.map(item => `- ${item}`)].join('\n'));
+    }
+    if (Array.isArray(record.todos) && record.todos.length) {
+      const todos = record.todos.filter(todo => typeof todo?.text === 'string').map(todo => format === 'md' ? `- [${todo.done ? 'x' : ' '}] ${todo.text}` : `- ${todo.text}`);
+      if (todos.length) blocks.push([format === 'md' ? '## 待办' : '待办', ...todos].join('\n'));
+    }
+    if (record.transcript) blocks.push(record.transcript);
+    if (record.notes) blocks.push((format === 'md' ? '## 我的笔记\n' : '我的笔记\n') + record.notes);
+    const content = blocks.filter(Boolean).join('\n\n') + '\n';
+    await fs.writeFile(destinationPath, content, { flag: 'wx', mode: 0o600 });
+    return destinationPath;
+  }
+}

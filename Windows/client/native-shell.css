@@ -1,0 +1,71 @@
+:root{--shell-surface:color-mix(in srgb,var(--surface) 54%,var(--warm50));--shell-sidebar:color-mix(in srgb,var(--warm100) 72%,var(--line));--chrome-height:52px}
+body{background:var(--warm50)}
+.sidebar{width:220px;display:flex;padding:0 16px 15px;flex-direction:column;overflow:hidden;background:var(--shell-sidebar);border-right:1px solid var(--line)}
+.shell-titlebar {display:flex;align-items:center;justify-content:space-between;height:52px;min-height:52px;margin:0 -8px 8px 2px}
+.shell-titlebar button#sidebar-collapse,.sidebar-reopen {width:36px;height:36px;padding:0;display:grid;place-items:center;border:1px solid color-mix(in srgb,var(--line) 70%,transparent);border-radius:50%;background:var(--shell-surface);color:var(--ink)}
+.splitview-glyph {display:block;width:18px;height:15px;border:1.5px solid currentColor;border-radius:3px;position:relative}
+.splitview-glyph::before{content:"";position:absolute;inset:0 auto 0 4px;border-left:1.5px solid currentColor}
+.shell-titlebar ~ .brand{height:56px;box-sizing:border-box;gap:11px;margin-bottom:20px;padding:7px;background:color-mix(in srgb,var(--surface) 58%,transparent);border-radius:8px}
+.sidebar #record{height:44px;min-height:44px;margin:0;border-radius:8px}
+.sidebar .capture-source{align-self:center;max-width:100%;margin:2px 0 20px;min-height:16px}
+.sidebar .capture-source select{font-size:11px;width:auto;max-width:100%;text-overflow:ellipsis;padding:1px 3px}
+.sidebar-label{display:none}
+.sidebar-scroll{min-height:0;overflow:auto;flex:1}
+.sidebar .sidebar-nav{display:flex;flex-direction:column;gap:4px}
+.sidebar .sidebar-nav button,.sidebar #show-trash{height:36px;display:flex;align-items:center;padding:0 12px;gap:10px;min-height:36px;border:0;border-radius:8px;font-size:13px;font-weight:400;color:var(--muted);background:transparent}
+.sidebar .sidebar-nav button.nav-selected,.sidebar #show-trash.nav-selected{color:var(--ink);font-weight:600;background:color-mix(in srgb,var(--line) 85%,transparent)}
+.sidebar .sidebar-nav .nav-selected svg{color:var(--rose)}
+.sidebar-nav .badge{margin-left:auto;border:0;background:transparent;font-size:11px;color:var(--muted)}
+.sidebar .organize-sidebar{margin:20px 0 0}.sidebar .organize-heading h3,.sidebar .organize-sidebar nav>p{font-size:11px}
+.sidebar .organize-heading{margin:0 0 5px}.sidebar #tag-list{margin-bottom:12px}.organize-heading:has(+ #tag-list){margin-top:16px}
+.sidebar-bottom{margin:0;flex-shrink:0}.sidebar-tools{border-top:1px solid var(--line);padding-top:14px}.sidebar-tools #show-device{flex:1}
+.sidebar #show-trash{width:100%;height:32px;min-height:32px;margin-bottom:8px}.sidebar [hidden],.native-pending[hidden],.native-jobs[hidden],.native-stats[hidden],#native-device-page[hidden]{display:none!important}
+.utility-bar{min-height:var(--chrome-height);height:var(--chrome-height);box-sizing:border-box;padding:0 20px;border:0;flex-wrap:nowrap;align-items:center;justify-content:space-between;background:transparent;position:relative;z-index:3}
+.native-page-title{display:flex;flex-direction:column;line-height:1.18;gap:1px}.native-page-title strong{font-size:13px;color:var(--ink)}.native-page-title small{color:var(--muted);font-size:11px}
+.utility-bar>.disclosures{display:none}.native-more summary{list-style:none;padding:5px 10px;border-radius:12px;cursor:pointer;color:var(--muted)}.native-more summary::-webkit-details-marker{display:none}
+.native-more:not([open]) summary{opacity:0}.native-more:focus-within summary,.utility-bar:hover .native-more summary{opacity:1}
+.native-more .shell-command-list{position:absolute;right:12px;top:40px;min-width:155px;display:grid;padding:5px;background:var(--surface);border:1px solid var(--line);border-radius:9px;box-shadow:0 6px 18px #0002}
+.shell-command-list>button{padding:5px 12px;background:transparent;text-align:left;border:0}.shell-command-list>button:hover{background:var(--warm100)}
+.utility-bar>.sidebar-reopen{display:none}.sidebar-hidden .sidebar{display:none}.sidebar-hidden .utility-bar{padding-left:88px}.sidebar-hidden .sidebar-reopen{display:grid;margin-right:9px}.sidebar-hidden .native-page-title{margin-right:auto}
+.native-list-route .utility-bar{position:absolute;left:220px;right:0;top:0;pointer-events:none}.native-list-route .utility-bar .native-more,.native-list-route .sidebar-reopen{pointer-events:auto}.native-list-route.sidebar-hidden .utility-bar{left:0}
+main>#status:empty{display:none}
+main>#overview{max-width:1100px;padding:20px;box-sizing:border-box;display:flex;flex-direction:column;gap:18px;flex:1 1 auto}
+main>#overview[hidden]{display:none!important}
+#overview .overview-hero{min-height:218px;display:flex;align-items:center;flex-direction:row;gap:18px;padding:4px;border:0;margin:0}
+.overview-hero:after{content:none}
+#overview .overview-hero img{width:210px;height:210px;object-fit:contain}
+#overview .overview-hero h1{font-size:44px;letter-spacing:-1px;line-height:1.12;color:var(--ink);font-weight:700}
+#overview .overview-hero p{margin:8px 0 18px;font-size:17px}
+#overview .cloud-actions button{font-size:13px;font-weight:500;line-height:18px;border-radius:22px;padding:5px 14px;background:var(--shell-surface);border:1px solid var(--line);box-shadow:0 1px 3px #00000006}
+.native-pending,.native-link-card,.native-feishu,#native-device-page .connect-card,.native-device-card{background:var(--shell-surface);border:1px solid var(--line);border-radius:10px}
+.native-pending{margin:0;padding:12px 19px;position:relative}.native-pending:before{content:"";position:absolute;top:-19px;left:4px;right:4px;border-top:1px solid var(--line)}
+.native-pending>div{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:36px;font-size:13px}
+.native-pending>div>span:before{content:"ⓘ";margin-right:10px}
+.native-pending button,#native-device-page button{font-size:13px;border:0;border-radius:6px;padding:4px 12px;background:var(--warm100)}
+#overview .overview-columns{display:grid;grid-template-columns:1fr 1fr;gap:36px;padding-top:6px;margin:0}
+#overview .overview-columns>section{padding:0;background:none;border:0;box-shadow:none;min-width:0}
+.overview-columns h2{font-size:20px;font-weight:600;margin:0 0 12px}
+#overview-recent,#overview-todos{font-size:13px;color:var(--muted);min-height:36px;padding-top:4px}
+#overview-todos .overview-todo{border:0;border-radius:0;border-bottom:1px solid var(--line);background:transparent}
+.native-link-card{padding:17px 19px;display:grid;gap:11px}
+.native-link-card header,.native-link-card form{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.native-link-card header button{width:auto;border:0;background:transparent;padding:0;font-size:12px;color:var(--muted)}
+.native-link-card header #import-link{font-size:14px;color:var(--ink);font-weight:600}
+.native-link-card header #import-link .app-symbol{width:16px;height:16px;margin-right:8px;vertical-align:-3px;color:var(--rose)}
+#overview .cloud-actions .app-symbol{width:15px;height:15px;margin-right:6px;vertical-align:-3px}
+.native-link-card form{background:var(--warm100);border-radius:8px;border:1px solid var(--line);padding:5px}
+.native-link-card form input{flex:1;min-width:0;border:0;background:none;padding:3px 7px;color:var(--ink);font-size:13px}
+.native-link-card form button{border:0;border-radius:7px;padding:5px 14px;color:white;background:var(--rose)}.native-link-card form button:disabled{background:var(--muted);opacity:.38}
+.native-link-card small,.native-stats>summary,.native-jobs>summary{color:var(--muted);font-size:11px}
+.native-recent-links:empty{display:none}.native-recent-links{display:flex;gap:8px}.native-recent-links button{max-width:32%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#native-device-page{overflow:auto;flex:1;min-height:0}
+#native-device-page #device-panel{position:static;display:block;margin:0 auto;max-width:680px;width:100%;border:0;background:transparent;padding:24px}
+#native-device-page #device-panel>summary,.panel-content>.panel-heading,#native-device-page .panel-content>.fine-print{display:none}
+#native-device-page .panel-content{position:static;max-width:none;width:auto;min-width:0;box-sizing:border-box;display:flex;flex-direction:column;gap:15px;margin:0;padding:0;background:transparent;border:0;box-shadow:none}
+#native-device-page .connect-card{padding:18px;order:-3}.native-radar{height:150px;display:grid;place-items:center;color:var(--muted)}
+.native-radar svg{width:43px;height:43px;padding:5px;border:3px solid currentColor;border-radius:50%}
+#native-device-page .connect-card h3{font-size:15px}.connect-card ol{font-size:13px}
+#native-device-page .device-offline :is(#device-sync,#device-list,#device-disconnect,.wifi-controls),#native-device-page .device-offline>.device-recording:not(:has(#card-connect)),#native-device-page .device-offline #device-files:empty{display:none}
+#native-device-page .device-offline #device-status:empty{display:none}.native-device-card,.native-feishu,#native-device-page .xiaomi-controls,#native-device-page section:has(#card-connect){padding:16px 18px;border:1px solid var(--line);border-radius:10px;background:var(--shell-surface)}
+#native-device-page :is(.xiaomi-controls,.native-feishu,.device-recording) h3{font-size:15px;margin:0 0 6px}#native-device-page .native-device-diagnostics{align-self:center;color:var(--muted);background:transparent}
+@media(prefers-color-scheme:light){:root{--warm50:#f9f7f5;--shell-sidebar:#eeece9}}

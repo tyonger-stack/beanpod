@@ -1,0 +1,30 @@
+import {_electron as electron} from 'playwright';
+import {mkdir,writeFile} from 'node:fs/promises';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import {RecordingLibrary} from '../library/index.mjs';
+const root=path.resolve(import.meta.dirname,'..'),out=path.resolve(root,'../.omo/evidence/library-parity');await mkdir(out,{recursive:true});const directory=path.join(out,`i18n-ui-${Date.now()}`);const library=new RecordingLibrary(directory);await library.importNote('会议',{title:'会议'});
+const app=await electron.launch({args:[root],env:{...process.env, BEANPOD_USER_DATA_DIR: path.join(out, `profile-${Date.now()}`),BEANPOD_LIBRARY_DIR:directory}});
+try {
+ const page=await app.firstWindow();await page.waitForFunction(()=>window.beanpodUI);await page.evaluate(()=>window.beanpodI18n.setLanguage('en'));
+ assert.match(await page.textContent('#show-overview'),/Overview/);assert.match(await page.textContent('#overview-stats'),/1 records/);await page.click('#show-library');await page.locator('#list > button').click();await page.waitForSelector('#editor:not([hidden])');assert.equal(await page.inputValue('#title'),'会议');assert.equal(await page.inputValue('#transcript'),'会议');assert.match(await page.getAttribute('#search','placeholder'),/Search/);await page.fill('#transcript','不翻译我的草稿');
+ assert.ok((await page.locator('#title').boundingBox()).width > 200);
+ await page.screenshot({path:path.join(out,'english.png')});
+ await page.evaluate(()=>window.beanpodI18n.setLanguage('zh-Hans'));assert.match(await page.textContent('#show-overview'),/总览/);assert.equal(await page.inputValue('#transcript'),'不翻译我的草稿');
+ await page.evaluate(()=>window.beanpodI18n.setLanguage('system'));const expected=await page.evaluate(()=>navigator.language.startsWith('zh')?'zh-Hans':'en');assert.equal(await page.getAttribute('html','lang'),expected);
+ await page.evaluate(()=>window.beanpodI18n.setLanguage('en'));
+ await page.evaluate(() => { window.beanpodUI.state.dirty = false; });
+ const settingsOpened = app.waitForEvent('window'); await page.click('#show-settings');
+ const settings = await settingsOpened; await settings.waitForSelector('#interface-language');
+ await settings.selectOption('#interface-language','en');
+ await settings.waitForFunction(() => document.documentElement.lang === 'en');
+ assert.equal(await settings.locator('#profession option').filter({hasText:'Product manager'}).getAttribute('value'),'产品经理');
+ assert.equal((await settings.evaluate(() => window.beanpod.getSettings())).language,'en');
+ await settings.screenshot({path:path.join(out,'english-settings.png')});
+ await settings.selectOption('#interface-language','zh-Hans'); await settings.waitForFunction(() => document.documentElement.lang === 'zh-Hans');
+ assert.equal((await settings.evaluate(() => window.beanpod.getSettings())).language,'zh-Hans');
+ await settings.close(); await page.bringToFront(); await page.evaluate(()=>window.beanpodI18n.setLanguage('en'));
+ const untranslated=await page.evaluate(()=>Array.from(document.querySelectorAll('button,label,summary,option,p,h1,h2,h3')).filter(e=>e.checkVisibility()&&/[\u4e00-\u9fff]/.test(e.textContent)&&!e.closest('#list,#record-project,#record-tags,#project-list,#tag-list,#analysis')).map(e=>({tag:e.tagName,id:e.id,text:e.textContent})));await writeFile(path.join(out,'untranslated-ui.json'),JSON.stringify(untranslated,null,2));
+ await writeFile(path.join(out,'i18n-result.json'),JSON.stringify({invocation:'node Windows/client/i18n-smoke.mjs',observations:['PASS English and Chinese navigation, counters and placeholders switch on real Electron','PASS system language follows navigator language','PASS settings language choice persists through real IPC; translated option labels preserve domain values','PASS Chinese user title/transcript and unsaved draft remain unchanged'],untranslatedVisible:untranslated.length,limitation:'Windows native rendering and physical devices remain unverified.'},null,2));
+console.log('PASS English/Chinese/system UI, persistent settings language, preserved option domain values and unchanged user draft');
+}finally{await app.evaluate(({app})=>app.exit());}

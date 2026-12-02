@@ -1,0 +1,124 @@
+{
+  "name": "beanpod-windows",
+  "version": "0.2.3",
+  "private": true,
+  "description": "Beanpod Windows desktop preview",
+  "author": "Beanpod",
+  "main": "client/main.mjs",
+  "type": "module",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test library/*.test.mjs protocol/*.test.mjs cloud/*.test.mjs xiaomi/*.test.mjs bridge/*.test.mjs transport/*.test.mjs client/*.test.mjs mcp/test.mjs mcp/packaging.test.mjs organize/*.test.mjs local/*.test.mjs rewrite/*.test.mjs trash/*.test.mjs getseed/*.test.mjs link/*.test.mjs workbench/*.test.mjs",
+    "pack:win": "electron-builder --win --x64 --dir",
+    "dist:win": "electron-builder --win nsis --x64",
+    "test:organize-ui": "node client/organize-smoke.mjs",
+    "test:rewrite-trash-ui": "node client/rewrite-trash-smoke.mjs",
+    "prestart": "node scripts/sync-mac-assets.cjs && node scripts/sync-localizations.mjs && node scripts/build-system-speech.mjs",
+    "prepack:win": "node scripts/sync-mac-assets.cjs && node scripts/sync-localizations.mjs && node scripts/prepare-pack.mjs",
+    "predist:win": "node scripts/sync-mac-assets.cjs && node scripts/sync-localizations.mjs && node scripts/prepare-pack.mjs"
+  },
+  "devDependencies": {
+    "electron": "^39.0.0",
+    "electron-builder": "^26.0.12",
+    "pe-library": "^0.4.1",
+    "resedit": "^1.7.2"
+  },
+  "build": {
+    "appId": "com.beanpod.windows",
+    "productName": "Beanpod",
+    "afterPack": "scripts/after-pack.cjs",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "client/**/*",
+      "library/**/*.mjs",
+      "protocol/**/*.mjs",
+      "package.json",
+      "!**/*.test.mjs",
+      "!client/evidence/**",
+      "cloud/**/*.mjs",
+      "xiaomi/**/*",
+      "!client/node_modules/**/*",
+      "!client/smoke.mjs",
+      "!client/*smoke.mjs",
+      "bridge/**/*.mjs",
+      "transport/**/*.mjs",
+      "mcp/index.mjs",
+      "organize/**/*.mjs",
+      "rewrite/**/*.mjs",
+      "trash/**/*.mjs",
+      "workbench/**/*.mjs",
+      "workbench/**/*.swift",
+      "local/**/*.mjs",
+      "getseed/**/*.mjs",
+      "link/index.mjs",
+      "transport/**/*.ps1",
+      "!**/*.test.mjs"
+    ],
+    "extraFiles": [
+      {
+        "from": "mcp/beanpod.cmd",
+        "to": "beanpod.cmd"
+      },
+      {
+        "from": "README.md",
+        "to": "README.md"
+      },
+      {
+        "from": "local/README.md",
+        "to": "local/README.md"
+      },
+      {
+        "from": "mcp/README.md",
+        "to": "mcp/README.md"
+      },
+      {
+        "from": "trash/README.md",
+        "to": "trash/README.md"
+      },
+      {
+        "from": "rewrite/README.md",
+        "to": "rewrite/README.md"
+      },
+      {
+        "from": "../LICENSE",
+        "to": "LICENSE"
+      },
+      {
+        "from": "mcp/beanpod-cli.exe",
+        "to": "beanpod-cli.exe"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "signAndEditExecutable": false,
+      "icon": "client/assets/Beanpod.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "installerIcon": "client/assets/Beanpod.ico",
+      "uninstallerIcon": "client/assets/Beanpod.ico"
+    },
+    "asarUnpack": [
+      "transport/**/*.ps1"
+    ],
+    "extraResources": [
+      {
+        "from": "media-tools",
+        "to": "media-tools"
+      },
+      {
+        "from": "local-tools",
+        "to": "local-tools",
+        "filter": [
+          "**/*",
+          "!darwin/**"
+        ]
+      }
+    ]
+  }
+}

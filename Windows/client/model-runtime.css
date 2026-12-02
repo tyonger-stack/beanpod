@@ -1,0 +1,53 @@
+.runtime-models [hidden] { display:none!important; }
+.runtime-card-heading { display:flex; align-items:center; gap:10px; min-height:22px; }
+.runtime-card-heading>span:first-child { color:var(--secondary); display:flex; align-items:center; justify-content:center; width:26px; flex:none; }
+.runtime-card-heading h2 { font-size:15px; font-weight:600; flex:1; }
+.runtime-card-heading .pill { margin-left:auto; }
+.runtime-row { display:flex; align-items:center; justify-content:space-between; gap:10px; min-height:24px; }
+.runtime-row>span:first-child { flex-shrink:0; }
+.runtime-inline { display:flex; align-items:center; gap:10px; min-width:0; }
+.runtime-inline>span { color:var(--secondary); }
+.runtime-segments { display:flex; align-items:stretch; border-radius:7px; background:var(--control); min-width:0; overflow:hidden; }
+.runtime-segments button { flex:1; min-width:0; padding:3px 10px; border:0; background:transparent; white-space:nowrap; line-height:18px; position:relative; }
+.runtime-segments button+button:before { content:""; position:absolute; left:0; top:5px; bottom:5px; width:1px; background:color-mix(in srgb,var(--ink) 25%,transparent); }
+.runtime-segments button[aria-pressed=true] { background:var(--accent); color:#fff; border-radius:7px; }
+.runtime-segments button[aria-pressed=true]:before,.runtime-segments button[aria-pressed=true]+button:before { display:none; }
+#asr-engine-segments { width:436px; flex:none; }
+#local-asr-options,#local-analysis-options { display:flex; flex-direction:column; gap:14px; }
+#local-asr-models { flex:1; }
+#local-asr-options>.runtime-row:first-child>span:first-child { width:76px; }
+#local-asr-models button { padding-inline:8px; }
+#analysis-route-segments { border-radius:18px; }
+.runtime-analysis-routing { display:flex; flex-direction:column; gap:8px; }
+#local-asr-options>.runtime-row:first-child>span:first-child { line-height:16px; white-space:pre-line; }
+.runtime-card-heading>span:first-child { height:20px; }
+.runtime-card-heading .app-symbol { width:26px; height:26px; }
+#analysis-route-segments button { min-height:28px; }
+#analysis-route-segments button[aria-pressed=true] { border-radius:18px; }
+.runtime-service-row>.model-summary { flex:1; max-width:none; }
+.runtime-model-management { position:relative; font-size:12px; }
+.runtime-model-management>summary { list-style:none; color:var(--secondary); cursor:pointer; padding:3px 7px; }
+.runtime-model-management>summary::-webkit-details-marker { display:none; }
+.runtime-model-management[open] { position:relative; padding-bottom:8px; }
+.runtime-model-management[open]>.runtime-inline { flex-wrap:wrap; margin-top:8px; }
+.runtime-model-management[open]>p { margin-top:8px; max-width:300px; }
+.runtime-model-management[open]~* { clear:both; }
+.runtime-device-info,.runtime-tool-info,#runtime-last-inference,#runtime-benchmark-result { font-size:12px; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--secondary); margin-top:12px; }
+.runtime-tool-info { max-height:180px; overflow:auto; }
+.runtime-tool-info p { margin-top:9px; }
+#runtime-advanced>summary { font-size:13px; list-style:none; line-height:20px; }
+#runtime-advanced>summary:before { content:"›"; display:inline-block; color:#b7b7b7; margin-right:5px; font-size:18px; vertical-align:-1px; }
+#runtime-advanced[open]>summary:before { transform:rotate(90deg); }
+#runtime-advanced>summary::-webkit-details-marker { display:none; }
+#runtime-advanced[open]>summary { margin-bottom:14px; }
+#runtime-benchmark { margin-top:14px; }
+.runtime-extra>.model-card { margin-top:12px; }
+.runtime-extra>summary { color:var(--secondary); }
+#translation-defaults-card>.runtime-row+.runtime-row { border-top:1px solid var(--line); padding-top:14px; }
+#translation-defaults-card input[type=checkbox] { width:54px!important; }
+.runtime-models>p.footer { order:10; }
+@media(max-width:580px) {
+  #asr-engine-segments { width:auto; flex:1; }
+  .runtime-segments button { padding-inline:4px; font-size:12px; }
+  #local-asr-options>.runtime-row:first-child>span:first-child { width:60px; }
+}
