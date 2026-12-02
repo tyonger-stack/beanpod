@@ -27,7 +27,7 @@ body{background:var(--warm50)}
 .native-more .shell-command-list{position:absolute;right:12px;top:40px;min-width:155px;display:grid;padding:5px;background:var(--surface);border:1px solid var(--line);border-radius:9px;box-shadow:0 6px 18px #0002}
 .shell-command-list>button{padding:5px 12px;background:transparent;text-align:left;border:0}.shell-command-list>button:hover{background:var(--warm100)}
 .utility-bar>.sidebar-reopen{display:none}.sidebar-hidden .sidebar{display:none}.sidebar-hidden .utility-bar{padding-left:88px}.sidebar-hidden .sidebar-reopen{display:grid;margin-right:9px}.sidebar-hidden .native-page-title{margin-right:auto}
-.native-list-route .utility-bar{position:absolute;left:220px;right:0;top:0;pointer-events:none}.native-list-route .utility-bar .native-more,.native-list-route .sidebar-reopen{pointer-events:auto}.native-list-route.sidebar-hidden .utility-bar{left:0}
+.native-list-route .utility-bar{position:relative;left:auto;right:auto;top:auto;pointer-events:auto}.native-list-route .utility-bar .native-more,.native-list-route .sidebar-reopen{pointer-events:auto}.native-list-route.sidebar-hidden .utility-bar{left:auto}
 main>#status:empty{display:none}
 main>#overview{max-width:1100px;padding:20px;box-sizing:border-box;display:flex;flex-direction:column;gap:18px;flex:1 1 auto}
 main>#overview[hidden]{display:none!important}
@@ -69,3 +69,19 @@ main>#overview[hidden]{display:none!important}
 #native-device-page .device-offline #device-status:empty{display:none}.native-device-card,.native-feishu,#native-device-page .xiaomi-controls,#native-device-page section:has(#card-connect){padding:16px 18px;border:1px solid var(--line);border-radius:10px;background:var(--shell-surface)}
 #native-device-page :is(.xiaomi-controls,.native-feishu,.device-recording) h3{font-size:15px;margin:0 0 6px}#native-device-page .native-device-diagnostics{align-self:center;color:var(--muted);background:transparent}
 @media(prefers-color-scheme:light){:root{--warm50:#f9f7f5;--shell-sidebar:#eeece9}}
+
+html[data-host=win32]{--caption-height:max(36px,env(titlebar-area-height,36px))}
+html[data-host=win32] body{padding-top:var(--caption-height)}
+html[data-host=win32] .shell-titlebar{display:none}
+.windows-titlebar{position:fixed;inset:0 0 auto;height:var(--caption-height);background:var(--warm50);z-index:1001}
+.windows-titlebar-actions{height:100%;width:220px;padding-left:12px;display:flex;align-items:center;gap:4px;border-right:1px solid var(--line);background:var(--shell-sidebar)}
+.sidebar-hidden .windows-titlebar-actions{width:auto;border:0;background:transparent}
+.windows-titlebar-actions button{display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--muted);box-shadow:none}
+.windows-titlebar-actions .sidebar-reopen,.sidebar-hidden .windows-titlebar-actions #sidebar-collapse{display:none}
+.sidebar-hidden .windows-titlebar-actions .sidebar-reopen{display:grid;margin:0}
+html[data-host=win32] .splitview-glyph{width:15px;height:13px;border-width:1.25px}
+html[data-host=win32] .splitview-glyph::before{left:4px;border-left-width:1.25px}
+html[data-host=win32] #sidebar-knowledge-search .app-symbol{width:15px;height:15px}
+html[data-host=win32] :is(#sidebar-collapse,.sidebar-reopen,#sidebar-knowledge-search):hover{background:var(--line);color:var(--ink)}
+html[data-host=win32] .sidebar-hidden .utility-bar{padding-left:20px}
+html[data-host=win32] #recording-stage{top:var(--caption-height)}

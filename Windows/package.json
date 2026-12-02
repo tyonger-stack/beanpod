@@ -1,6 +1,6 @@
 {
   "name": "beanpod-windows",
-  "version": "0.2.3",
+  "version": "0.2.9",
   "private": true,
   "description": "Beanpod Windows desktop preview",
   "author": "Beanpod",
@@ -51,6 +51,9 @@
       "workbench/**/*.mjs",
       "workbench/**/*.swift",
       "local/**/*.mjs",
+      "local/asr-calibration.wav",
+      "local/asr-calibration-NOTICE.txt",
+      "scripts/convert-asr-dflash.mjs",
       "getseed/**/*.mjs",
       "link/index.mjs",
       "transport/**/*.ps1",
@@ -104,6 +107,8 @@
       "uninstallerIcon": "client/assets/Beanpod.ico"
     },
     "asarUnpack": [
+      "local/asr-conversion-worker.mjs",
+      "scripts/convert-asr-dflash.mjs",
       "transport/**/*.ps1"
     ],
     "extraResources": [

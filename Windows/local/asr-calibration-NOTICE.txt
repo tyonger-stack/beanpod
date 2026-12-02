@@ -1,0 +1,5 @@
+The ASR hardware calibration sample is samples/jfk.wav from whisper.cpp b5907.
+Source: https://github.com/ggml-org/whisper.cpp/blob/b5907/samples/jfk.wav
+SHA-256: 59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e
+Length: 11 seconds, PCM signed 16-bit mono, 16000 Hz.
+This sample is evaluated locally and contains no user recordings.

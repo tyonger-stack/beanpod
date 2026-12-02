@@ -3,7 +3,7 @@ import { createReadStream } from 'node:fs';
 import { mkdir, open, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 
-const file = (role, filename, bytes, sha256, repo, revision) => ({ role, filename, bytes, sha256, url: `https://huggingface.co/${repo}/resolve/${revision}/${filename}` });
+const file = (role, filename, bytes, sha256, repo, revision) => ({ role, filename, bytes, sha256, url: `https://huggingface.co/${repo}/resolve/${revision}/${filename}`, fallbackURLs: [`https://hf-mirror.com/${repo}/resolve/${revision}/${filename}`, `https://www.modelscope.cn/models/${repo}/resolve/master/${filename}`] });
 export const downloadableModels = [
   { id: 'qwen3-4b', name: 'Qwen3-4B Q4_K_M', provider: 'llama', runtime: 'llama-completion', files: [file('modelPath', 'Qwen3-4B-Q4_K_M.gguf', 2497280256, '7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5', 'Qwen/Qwen3-4B-GGUF', 'bc640142c66e1fdd12af0bd68f40445458f3869b')] },
   { id: 'qwen3-asr', name: 'Qwen3-ASR 0.6B', provider: 'qwen-asr', runtime: 'llama-mtmd-cli', files: [
@@ -18,17 +18,54 @@ export const downloadableModels = [
     file('modelPath', 'qwen3-0.6b-q8_0.gguf', 804753280, '819f385dc0e035dccc3d9e7edaf6b7b044b8ba7ace63cbcbf84c7e397eecbf27', 'FunAudioLLM/Fun-ASR-Nano-GGUF', '46e849502a867080d66d351b8dfb1018b607e509'),
     file('encoderPath', 'funasr-encoder-f16.gguf', 469331008, 'f92f91d01a24fbed6c863495b2ee8c6a6788144a02858b75743f0946668de8a2', 'FunAudioLLM/Fun-ASR-Nano-GGUF', '46e849502a867080d66d351b8dfb1018b607e509') ] }
 ];
-async function checksum(file) { const hash = createHash('sha256'); for await (const chunk of createReadStream(file)) hash.update(chunk); return hash.digest('hex'); }
+const asr17Repo = 'ggml-org/Qwen3-ASR-1.7B-GGUF';
+const asr17Revision = '3b2c29585c2180452ccb14d3b6b58127f352400d';
+const asrTargets = {
+  '0.6B': downloadableModels.find(model => model.id === 'qwen3-asr').files,
+  '1.7B': [
+    file('modelPath', 'Qwen3-ASR-1.7B-Q8_0.gguf', 2165035232, 'cd5f5ce9d7c9c03ff47d54d7f2726e63a39e61e3001640c5d08b6e4d3aed1e6d', asr17Repo, asr17Revision),
+    file('projectorPath', 'mmproj-Qwen3-ASR-1.7B-Q8_0.gguf', 355709376, '24eaf9a96fa94fe36ed0c1de68d44cccdb3f2229ee614e5b1b5bab951bc37883', asr17Repo, asr17Revision),
+  ],
+};
+for (const [tier, revision, size, weightsHash, configHash] of [
+  ['0.6B', 'fbf0ce97e3b76d8cd9f3da1791a8872c3d4c3a45', 262451248, 'bbfc427b9e57cb3663d23ab796d05ca82070bbdfe4c42dc9a5813430a0ace219', 'de349d2f8494363a3a3641ca6554a3841e001f769de089974a5349c9580931da'],
+  ['1.7B', '23a0db8ae3f0724ccb7227c969a57651ddade2e0', 725684336, '00c32b078e3613073c0437e69519eb7811cbf97fcbd0066d05d62be7273670b8', '890b34fd509f74fa8aeceaaea921d5d9a7110f177b75185aa54d4edb9f6af4e1'],
+]) {
+  const repo = 'wilsonzheng0327/Qwen3-ASR-' + tier + '-dflash';
+  downloadableModels.push({
+    id: 'qwen3-asr-dflash-' + tier, storageID: tier === '0.6B' ? 'qwen3-asr' : 'qwen3-asr-1.7b',
+    tier, name: 'Qwen3-ASR ' + tier + ' + DFlash', provider: 'qwen-asr', runtime: 'llama-mtmd-cli',
+    files: [...asrTargets[tier], file('draftConfig', 'config.json', 1858, configHash, repo, revision),
+      file('draftWeights', 'model.safetensors', size, weightsHash, repo, revision)],
+  });
+}
+export const platformModels = (platform = process.platform) => downloadableModels.filter(model => !model.tier || platform === 'win32');
+async function checksum(file, signal) { const hash = createHash('sha256'); for await (const chunk of createReadStream(file, { signal })) hash.update(chunk); return hash.digest('hex'); }
 export async function downloadModel(model, directory, { signal, fetchImpl = fetch, progress = () => {} } = {}) {
   if (!/^[\w.-]+$/.test(model.filename) || !/^[a-f0-9]{64}$/.test(model.sha256) || !Number.isSafeInteger(model.bytes) || model.bytes < 1) throw new Error('Invalid model manifest');
   signal?.throwIfAborted(); await mkdir(directory, { recursive: true });
   const target = path.join(directory, model.filename);
-  try { if ((await stat(target)).size === model.bytes && await checksum(target) === model.sha256) { signal?.throwIfAborted(); return target; } } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  try { if ((await stat(target)).size === model.bytes && await checksum(target, signal) === model.sha256) { signal?.throwIfAborted(); return target; } } catch (error) { if (error.code !== 'ENOENT') throw error; }
   const temporary = target + '.partial';
   let output;
   try {
-    const response = await fetchImpl(model.url, { signal });
-    if (!response.ok || !response.body) throw new Error(`模型下载失败 HTTP ${response.status}`);
+    const manifest = downloadableModels.flatMap(entry => entry.files).find(file => file.url === model.url && file.filename === model.filename);
+    const sources = [model.url, ...(manifest?.fallbackURLs || [])];
+    let response;
+    for (let index = 0; index < sources.length; index++) {
+      signal?.throwIfAborted();
+      try {
+        response = await fetchImpl(sources[index], { signal });
+        if (!response.ok || !response.body) {
+          await response.body?.cancel().catch(() => {});
+          throw new Error(`模型下载失败 HTTP ${response.status}`);
+        }
+        break;
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (error.name === 'AbortError' || index === sources.length - 1) throw error;
+      }
+    }
     output = await open(temporary, 'w'); const hash = createHash('sha256'); let bytes = 0, updated = 0;
     for await (const chunk of response.body) {
       signal?.throwIfAborted(); bytes += chunk.length;

@@ -93,7 +93,7 @@ export function createHandler(library) {
     const params = message.params ?? {};
     let result;
     switch (message.method) {
-      case 'initialize': result = { protocolVersion: protocolVersions.includes(params.protocolVersion) ? params.protocolVersion : protocolVersions[0], capabilities: { tools: {} }, serverInfo: { name: 'beanpod-windows', version: '0.2.3' } }; break;
+      case 'initialize': result = { protocolVersion: protocolVersions.includes(params.protocolVersion) ? params.protocolVersion : protocolVersions[0], capabilities: { tools: {} }, serverInfo: { name: 'beanpod-windows', version: '0.2.8' } }; break;
       case 'ping': result = {}; break;
       case 'tools/list': result = { tools }; break;
       case 'tools/call':

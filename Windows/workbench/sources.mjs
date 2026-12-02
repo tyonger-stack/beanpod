@@ -250,6 +250,12 @@ export async function registerSources({
   });
   handle("workbench:source", async (id, action, clipID) => {
     const item = await library.get(id);
+    if (action === "copyTranscript" || action === "copySource") {
+      const text = action === "copyTranscript" ? item.transcript : item.source;
+      if (typeof text !== "string" || !text.trim()) throw new Error("没有可拷贝的文字。");
+      clipboard.writeText(text);
+      return true;
+    }
     if (action === "playClip" || action === "exportClip") {
       const clip=item.videos?.find(v=>v.id===clipID);
       if(!clip || typeof clip.file!=="string" || !clip.file.startsWith(id+"-") || path.basename(clip.file)!==clip.file || !/\.mp4$/i.test(clip.file))throw new Error("成片文件名无效。");

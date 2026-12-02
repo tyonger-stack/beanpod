@@ -46,14 +46,14 @@ def main():
                 name = Path(member.filename).name
                 if member.is_dir():
                     continue
-                if name.endswith(".dll") or name in {"llama-completion.exe", "llama-cli.exe", "llama-mtmd-cli.exe", "LICENSE-LLVM-OpenMP"}:
+                if name.endswith(".dll") or name in {"llama-completion.exe", "llama-cli.exe", "llama-mtmd-cli.exe", "llama-server.exe", "LICENSE-LLVM-OpenMP"}:
                     with package.open(member) as src, (stage / name).open("wb") as dst:
                         shutil.copyfileobj(src, dst)
         for pattern in ("msvcp140*.dll", "vcruntime140*.dll", "*LICENSE*", "*license*", "Microsoft-Visual-Cpp-runtime.txt"):
             for source in cpu.glob(pattern):
                 if source.is_file():
                     shutil.copyfile(source, stage / source.name)
-        required = ["ggml-vulkan.dll", "ggml-base.dll", "ggml.dll", "llama.dll", "llama-completion.exe", "llama-mtmd-cli.exe", *required_crt]
+        required = ["ggml-vulkan.dll", "ggml-base.dll", "ggml.dll", "llama.dll", "llama-completion.exe", "llama-mtmd-cli.exe", "llama-server.exe", *required_crt]
         for name in required:
             if not (stage / name).is_file():
                 raise SystemExit(f"Vulkan archive is missing {name}; existing runtime was not changed.")

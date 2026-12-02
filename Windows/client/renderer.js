@@ -70,6 +70,7 @@ function showItem(item) {
   else if (state.route.kind === 'materials' && item.source == null) state.route = { kind: 'all' };
   if (state.route.kind === 'materials' && $('filter-material-platform').value !== materialPlatform(item)) $('filter-material-platform').value = '';
   showLibrary();
+  if (state.selected?.id !== item.id) state.detail = item.summary ? 'summary' : 'transcript';
   state.selected = item; state.dirty = false; state.editRevision++;
   $('empty').hidden = true; $('editor').hidden = false; $('title').value = item.title || ''; $('transcript').value = item.transcript || '';
   $('meta').textContent = [scenes[item.scene] || (item.textOnly ? '笔记' : '录音'), item.origin || '本地', recordingDate(item) ? new Date(recordingDate(item)).toLocaleString([], {month:'long',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '', item.textOnly ? '' : Math.ceil((item.duration || 0) / 60) + ' 分钟'].filter(Boolean).join(' · ');
@@ -549,6 +550,10 @@ installWiFiControls({ parent: $('device-panel').querySelector('.panel-content'),
   try { showDeviceFiles(await api.listDeviceFiles()); }
   catch { deviceStatus('录音已导入，请重新连接设备刷新列表。'); }
 } });
-action(() => refresh());
-import('./workbench-ui.mjs').then(() => import('./parity-dashboard.mjs')).then(()=>import('./app-menu.mjs')).then(module=>module.installAppMenuRenderer()).then(()=>import('./native-shell.mjs')).catch(error => status(`工作台加载失败：${error.message}`));
+await refresh();
+await import('./workbench-ui.mjs');
+await import('./parity-dashboard.mjs');
+const { installAppMenuRenderer } = await import('./app-menu.mjs');
+installAppMenuRenderer();
+await import('./native-shell.mjs');
 import('./notch-bridge.mjs').then(module=>module.installNotchBridge()).catch(error=>status(error.message));

@@ -39,6 +39,16 @@ export class PCMRecorder {
     this.onClip(encodeWav(this.clip, this.audio.context.sampleRate), (this.samples - this.clipSamples) / this.audio.context.sampleRate);
     this.clip = []; this.clipSamples = 0;
   }
+  snapshot(start, end) {
+    const chunks = [];
+    let offset = 0;
+    for (const chunk of this.chunks) {
+      if (offset >= end) break;
+      if (offset + chunk.length > start) chunks.push(chunk.subarray(Math.max(0, start - offset), end - offset));
+      offset += chunk.length;
+    }
+    return encodeWav(chunks, this.audio.context.sampleRate);
+  }
   pause() { this.state = 'paused'; this.flushClip(); }
   resume() { this.state = 'recording'; }
   stop() {

@@ -6,10 +6,6 @@ const node = (tag, text, className) => {
   if (className) value.className = className;
   return value;
 };
-const stylesheet = node('link');
-stylesheet.rel = 'stylesheet';
-stylesheet.href = 'parity-dashboard.css';
-document.head.append(stylesheet);
 function button(label, action, id) {
   const control = node('button', label);
   control.type = 'button';

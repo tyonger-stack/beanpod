@@ -19,14 +19,16 @@ export const modelPresets = [
   { id: 'lmstudio', name: '本机 LM Studio', baseURL: 'http://127.0.0.1:1234/v1', analysis: '' },
   { id: 'local', name: '本机兼容服务（自行启动）', baseURL: 'http://127.0.0.1:8080/v1', asr: 'whisper-1', analysis: 'local-model' }
 ];
-export const automationDefaults = { autoProcess: false, autoDownload: false, autoReconnect: false, feishuAuto: false, recordingNotifications: true, asrMode: 'selected', analysisMode: 'selected', language: 'system', dictationEnabled: false, dictationMode: 'hold', dictationShortcut: 'F8', dictationPolish: false, dictationPaste: false, dictationHistory: false, dictationRetentionDays: 30, noteLanguage: '简体中文', profession: '通用', scene: '通用', corrections: [] };
+export const automationDefaults = { autoProcess: false, autoDownload: false, autoReconnect: false, feishuAuto: false, recordingNotifications: true, asrMode: 'selected', analysisMode: 'selected', language: 'system', dictationRealtime: true, dictationEnabled: false, dictationMode: 'hold', dictationShortcut: 'F8', dictationPolish: false, dictationPrompt: '', transcriptAssist: 'off', liveTranscriptAssist: false, dictationPaste: false, dictationHistory: false, dictationRetentionDays: 30, noteLanguage: '简体中文', profession: '通用', scene: '通用', corrections: [] };
 export function validatePreferences(patch) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch) || !Object.keys(patch).length) throw new Error('Invalid settings');
   for (const [key, value] of Object.entries(patch)) {
     if (key==='notchPanel' && typeof value==='boolean') continue;
     if (key==='captureSource' && ['auto','microphone','system','both'].includes(value)) continue;
     if (key==='playRate' && [0.5,0.75,1,1.25,1.5,2].includes(value)) continue;
-    if (['askKeep', 'autoProcess', 'autoDownload', 'autoReconnect', 'liveEnabled', 'dictationEnabled', 'dictationPaste', 'dictationHistory', 'dictationPolish', 'feishuAuto', 'recordingNotifications'].includes(key) && typeof value === 'boolean') continue;
+    if (['dictationRealtime', 'qwenDraftEnabled', 'askKeep', 'autoProcess', 'autoDownload', 'autoReconnect', 'liveEnabled', 'liveTranscriptAssist', 'dictationEnabled', 'dictationPaste', 'dictationHistory', 'dictationPolish', 'feishuAuto', 'recordingNotifications'].includes(key) && typeof value === 'boolean') continue;
+    if (key === 'dictationPrompt' && typeof value === 'string' && value.length <= 8000) continue;
+    if (key === 'transcriptAssist' && ['off', 'local', 'analysis'].includes(value)) continue;
     if (['asrMode', 'analysisMode'].includes(key) && ['selected', 'cloudFirst', 'local','cloud','gateway', ...(key==='asrMode'?['system']:[])].includes(value)) continue;
     if (key==='llamaAcceleration' && ['auto','cpu','vulkan'].includes(value)) continue;
     if (key==='translationLanguage' && typeof value==='string' && value.trim() && value.length<=100) continue;
@@ -61,6 +63,13 @@ export function normalizeModel(config, previous = {}) {
     if (![config.executable, config.modelPath].every(value => typeof value === 'string' && value.length > 0 && value.length <= 4096)) throw new Error('请选择本机程序和模型文件');
     if (config.provider === 'funasr-nano' && (typeof config.encoderPath !== 'string' || !config.encoderPath || config.encoderPath.length > 4096)) throw new Error('请选择 FunASR 编码器文件');
     if (['qwen-asr', 'gemma-asr'].includes(config.provider) && (typeof config.projectorPath !== 'string' || !config.projectorPath || config.projectorPath.length > 4096)) throw new Error('请选择匹配的 mmproj 文件');
+    if (config.draftTier || config.draftPath || config.serverPath) {
+      if (config.provider !== 'qwen-asr' || !['0.6B', '1.7B'].includes(config.draftTier) ||
+          [config.draftPath, config.serverPath].some(value => typeof value !== 'string' || !value || value.length > 4096)) throw new Error('Qwen3-ASR 主模型和草稿配置不完整');
+      return { provider: config.provider, executable: config.executable, modelPath: config.modelPath,
+        projectorPath: config.projectorPath, serverPath: config.serverPath, draftPath: config.draftPath,
+        draftTier: config.draftTier, model: 'Qwen3-ASR ' + config.draftTier, timeoutSeconds: 300, key: '' };
+    }
     if (config.family && !['qwen3', 'gemma'].includes(config.family)) throw new Error('未知模型模板');
     return { provider: config.provider, ...(config.provider === 'llama' ? { family: config.family || 'qwen3' } : {}), executable: config.executable, modelPath: config.modelPath, ...(config.projectorPath ? { projectorPath: config.projectorPath } : {}), ...(config.encoderPath ? { encoderPath: config.encoderPath } : {}), model: config.provider === 'llama' ? config.modelPath.split(/[\\/]/).at(-1) : config.provider, timeoutSeconds: 300, key: '' };
   }

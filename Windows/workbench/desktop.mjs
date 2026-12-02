@@ -39,7 +39,8 @@ export class DictationSession {
   async finish(token, text, autoPaste) {
     const active = this.active; this.active = null;
     if (!active || active.token !== token || Date.now() - active.created > 300000) throw new Error('语音输入已失效');
-    if (typeof text !== 'string' || !text.trim() || text.length > 200000) throw new Error('语音输入没有返回有效文字');
+    if (typeof text !== 'string' || text.length > 200000) throw new Error('语音输入没有返回有效文字');
+    if (!text.trim()) return { text: '', pasted: false, copied: false, reason: '没有需要输入的内容。' };
     if (this.clipboard.readText() !== active.text || this.clipboard.availableFormats().join('|') !== active.formats) return { text, pasted: false, copied: false, reason: '剪贴板已被你修改，识别文字保留在密盒助手中。' };
     if (!autoPaste || !active.target) { this.clipboard.writeText(text); return { text, pasted: false, copied: true, reason: '文字已复制，请在目标位置粘贴。' }; }
     if (await this.foreground() !== active.target) return { text, pasted: false, copied: false, reason: '当前窗口已改变，未粘贴。识别文字保留在密盒助手中。' };
@@ -63,14 +64,14 @@ export async function dispatchDictationGesture(contents, token, active) {
   await contents.executeJavaScript(`window.dispatchEvent(new CustomEvent('beanpod-dictation-gesture', {detail:${JSON.stringify(token)}})); void 0;`, true);
   return true;
 }
-export async function registerDesktop({ handle, library, app, preferences, mainWindow, notch=()=>undefined }) {
+export async function registerDesktop({ handle, library, app, preferences, mainWindow, openWorkbench, notch=()=>undefined, cancelDictationCorrection=()=>{} }) {
   const { clipboard, globalShortcut, Tray, Menu, nativeImage, Notification } = await import('electron');
   const text = value => translateUI(value, preferences().language, app.getLocale());
   const macFocus = process.platform === 'darwin' ? new MacFocus({ directory: path.join(app.getPath('userData'), 'native') }) : null;
   const session = new DictationSession({ clipboard, ...(macFocus ? { foreground: () => macFocus.foreground(), paste: (target, value) => macFocus.paste(target, value) } : {}) });
   let stage = 'idle', token, shortcutRegistered = false, disposed = false, trial = false, trialTimer, shortcutError = '', accelerator, generation = 0;
   const emit = phase => { const target = mainWindow(); if (target && !target.isDestroyed()) target.webContents.send('workbench:shortcut', { type: 'dictation', phase, token, trial, error: shortcutError }); };
-  function cancel() { generation++; clearTimeout(trialTimer); hold.cancel(); session.cancel(); stage = 'idle'; emit('cancel'); }
+  function cancel() { generation++; clearTimeout(trialTimer); hold.cancel(); session.cancel(); cancelDictationCorrection(); stage = 'idle'; emit('cancel'); }
   function stop() { if (stage === 'recording') { if (session.active) session.active.duration = Math.max(0, (Date.now() - session.active.created) / 1000); stage = 'processing'; clearTimeout(trialTimer); emit('stop'); } }
   function fail(error) { shortcutError = error.message; cancel(); emit('error'); }
   async function start(isTrial = false) {
@@ -98,9 +99,9 @@ export async function registerDesktop({ handle, library, app, preferences, mainW
   }
   const tray = new Tray(nativeImage.createFromPath(path.join(app.getAppPath(), process.platform === 'darwin' ? 'client/assets/AppIcon.png' : 'client/assets/Beanpod.ico')).resize({ width: 18, height: 18 }));
   tray.setToolTip('密盒助手');
-  const show = () => { const target = mainWindow(); if (target && !target.isDestroyed()) { target.show(); target.focus(); } };
+  const show = () => openWorkbench();
   let recordingPhase = 'idle', menuLanguage, menuEnabled, panelVisible;
-  const recordingCommand = action => { show(); mainWindow()?.webContents.send('workbench:shortcut', { type: 'recordingControl', action }); };
+  const recordingCommand = action => openWorkbench({ type: 'recordingControl', action });
   const refreshMenu = () => { menuLanguage = preferences().language; menuEnabled = preferences().dictationEnabled === true; panelVisible=preferences().notchPanel!==false; tray.setContextMenu(Menu.buildFromTemplate([
     { label: '打开密盒助手', click: show },
     { label:panelVisible?'隐藏刘海快捷面板':'显示刘海快捷面板',click:async()=>{await notch()?.setVisible(!panelVisible);refreshMenu();} },
@@ -139,13 +140,14 @@ export async function registerDesktop({ handle, library, app, preferences, mainW
     if (!trial && !preferences().dictationEnabled) throw new Error('语音输入已关闭');
     if (stage !== 'processing' || requestToken !== token) throw new Error('语音输入已失效');
     try {
-      if (trial) { session.cancel(); if (typeof text !== 'string' || !text.trim() || text.length > 200000) throw new Error('语音输入没有返回有效文字'); return { text, trial: true, pasted: false, copied: false, reason: '试说完成，未保存或输入文字。' }; }
+      if (trial) { session.cancel(); if (typeof text !== 'string' || text.length > 200000) throw new Error('语音输入没有返回有效文字'); return { text, trial: true, pasted: false, copied: false, reason: '试说完成，未保存或输入文字。' }; }
       const target = session.active?.target;
       const duration = Math.max(0, Math.min(300, session.active?.duration || 0));
       const result = await session.finish(requestToken, text, preferences().dictationPaste === true);
       if (preferences().dictationHistory === true) {
         let record;
-        const details = { title: text.slice(0,30), origin: '语音输入', duration, transcript: text, rawTranscript: typeof metadata.rawText === 'string' && metadata.rawText.length <= 200000 ? metadata.rawText : text, ...(result.pasted && target ? { typedInto: String(target) } : {}) };
+        const historyText = text || (typeof metadata.rawText === 'string' && metadata.rawText.length <= 200000 ? metadata.rawText : '');
+        const details = { title: historyText.slice(0,30), origin: '语音输入', duration, transcript: text, rawTranscript: typeof metadata.rawText === 'string' && metadata.rawText.length <= 200000 ? metadata.rawText : text, ...(result.pasted && target ? { typedInto: String(target) } : {}) };
         if (preferences().dictationRetentionDays !== 0 && bytes instanceof Uint8Array && bytes.byteLength > 44 && bytes.byteLength < 8 * 1024 * 1024 && Buffer.from(bytes.subarray(0, 4)).toString() === 'RIFF') {
           const dir = await mkdtemp(path.join(os.tmpdir(), 'beanpod-dictation-'));
           try { const file = path.join(dir, 'dictation.wav'); await writeFile(file, bytes); record = await library.importAudio(file, details); }

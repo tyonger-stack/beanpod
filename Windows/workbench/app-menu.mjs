@@ -19,7 +19,6 @@ export function buildAppMenu({ send, platform = process.platform, language = 'sy
   ];
   return template;
 }
-export function installAppMenu({ Menu, app, mainWindow, preferences = () => ({}), notch=()=>undefined }) {
-  const send = event => { const win=mainWindow();if(!win||win.isDestroyed())return;win.show();win.focus();win.webContents.send('workbench:shortcut',event); };
+export function installAppMenu({ Menu, app, openWorkbench: send, preferences = () => ({}), notch=()=>undefined }) {
   const menu=Menu.buildFromTemplate(buildAppMenu({send,language:preferences().language,locale:app.getLocale(),notchVisible:preferences().notchPanel!==false,toggleNotch:()=>notch()?.setVisible(preferences().notchPanel===false),previewNotch:started=>notch()?.preview(started)}));Menu.setApplicationMenu(menu);return menu;
 }

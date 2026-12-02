@@ -1,3 +1,6 @@
+import { symbol } from './symbols.mjs';
+import { dashboardStats, renderDashboardStats } from './dashboard-stats.mjs';
+import { installRecordingToolbar } from './recording-toolbar.mjs';
 export const scenes = { meeting: '会议', interview: '访谈', sales: '销售', talk: '沟通', call: '电话', media: '自媒体', conference: '大会', lesson: '课程', memo: '灵感', other: '其他' };
 export const recordingDate = item => Number.isFinite(item.date) ? Date.UTC(2001, 0, 1) + item.date * 1000 : 0;
 export function materialPlatform(item) {
@@ -15,44 +18,17 @@ export function filterRecordings(items, filters, now = Date.now()) {
   return result.sort(filters.sort === 'title' ? (a,b) => (a.title || '').localeCompare(b.title || '') : filters.sort === 'duration' ? (a,b) => (b.duration || 0) - (a.duration || 0) : filters.sort === 'oldest' ? (a,b) => recordingDate(a) - recordingDate(b) : (a,b) => recordingDate(b) - recordingDate(a));
 }
 export function dashboard(items, now = Date.now()) {
-  const own = items.filter(item => item.source == null && item.origin !== '语音输入');
-  const days = Array.from({ length: 14 }, (_, i) => { const date = new Date(now); date.setHours(0, 0, 0, 0); date.setDate(date.getDate() - 13 + i); const end = new Date(date); end.setDate(end.getDate() + 1); return { date, seconds: own.filter(item => recordingDate(item) >= +date && recordingDate(item) < +end).reduce((sum,item) => sum + (item.duration || 0), 0) }; });
-  return { count: own.length, seconds: own.reduce((sum,item) => sum + (item.duration || 0),0), week: own.filter(item => recordingDate(item) >= now - 7 * 86400000).length, days, scenes: Object.entries(scenes).map(([key,name]) => ({ key,name,count:own.filter(item => item.scene === key).length })), pending:own.filter(item => !item.summary && item.origin !== '语音输入').length };
+  return dashboardStats(items, scenes, now);
 }
 export function installLibraryView(ui) {
   const { state, api, $, action, status, refresh, select, drawList } = ui;
-  const overflow = document.createElement('details');
-  overflow.className = 'native-overflow';
-  const more = document.createElement('summary');
-  more.textContent = '•••'; more.setAttribute('aria-label', '更多资料操作');
-  const menu = document.createElement('div'); menu.id = 'detail-more'; menu.className = 'native-menu';
-  const footer = document.querySelector('#editor .editor-heading footer');
-  for (const id of ['export-note', 'export-format', 'export-text', 'export-audio']) menu.append($(id));
-  overflow.append(more, menu); footer.append(overflow);
-  const trashButton = $('trash-record'); trashButton.setAttribute('aria-label', '移到最近删除'); trashButton.title = '移到最近删除'; trashButton.textContent = '⌫';
-  const processing = document.querySelector('.editor-content > .cloud-actions');
-  const processingNote = processing.nextElementSibling;
-  menu.append(processing, processingNote);
-  const footerObserver = new MutationObserver(() => {
-    for (const child of [...footer.children]) if (child !== overflow && !child.matches('[type="submit"], #toggle-star, #trash-record')) menu.append(child);
-  });
-  footerObserver.observe(footer, { childList: true });
+  installRecordingToolbar(ui, scenes);
   const organization = document.querySelector('.record-organization');
   const organizeMenu = document.createElement('details'); organizeMenu.className = 'native-overflow organize-menu';
   const organizeSummary = document.createElement('summary'); organizeSummary.textContent = '分类与标签';
   const organizeBody = document.createElement('div'); organizeBody.className = 'native-menu';
   for (const child of [...organization.children]) if (child.id !== 'record-tags') organizeBody.append(child);
   organizeMenu.append(organizeSummary, organizeBody); organization.append(organizeMenu);
-  const listHeading = document.querySelector('.list-heading');
-  listHeading.append($('batch-mode')); $('batch-mode').textContent = '选择';
-  const listMore = document.createElement('details'); listMore.className = 'native-overflow list-overflow';
-  const listSummary = document.createElement('summary'); listSummary.textContent = '•••'; listSummary.setAttribute('aria-label', '筛选与排序');
-  const listMenu = document.createElement('div'); listMenu.className = 'native-menu';
-  listMenu.append(document.querySelector('.type-filters'), $('material-platform-filter'), document.querySelector('.advanced-filters'));
-  listMore.append(listSummary, listMenu); listHeading.append(listMore);
-  document.addEventListener('click', event => {
-    for (const node of document.querySelectorAll('.native-overflow[open]')) if (!node.contains(event.target)) node.open = false;
-  });
   let segments = [], marks = [], speakers = [], loopIndex = null, segmentView = 'raw', waveform = null, waveID = null;
   const chosen = new Set();
   const dirty = () => { state.dirty = true; state.editRevision++; };
@@ -93,9 +69,35 @@ export function installLibraryView(ui) {
   $('tag-form').onsubmit = event => { event.preventDefault(); action(async () => { const old = state.route.value; const name = $('tag-name').value; await api.renameTag(old,name); state.route.value = name.replace(/^[#＃ \t\n]+|[#＃ \t\n]+$/g, '').normalize('NFC'); tagDialog.close(); await refresh(); }); };
   $('delete-tag-global').onclick = () => action(async () => { if (!window.confirm(`从全部资料移除标签「${state.route.value}」？录音会保留。`)) return; await api.deleteTag(state.route.value); state.route = { kind:'all' }; await refresh(); });
   const player = $('player');
+  const dock = document.querySelector('.player-dock');
+  const transport = document.createElement('div'); transport.className = 'recording-transport';
+  const play = button('播放', () => action(async () => { if (player.paused) await player.play(); else player.pause(); }));
+  play.id = 'play-toggle';
+  const clock = document.createElement('span'); clock.id = 'play-time';
+  const time = value => { const seconds = Math.max(0, Math.floor(Number.isFinite(value) ? value : 0)); return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0'); };
+  const updateTransport = () => {
+    play.innerHTML = symbol(player.paused ? 'play.fill' : 'pause.fill');
+    play.setAttribute('aria-label', player.paused ? '播放' : '暂停');
+    clock.textContent = time(player.currentTime) + ' / ' + time(Number.isFinite(player.duration) ? player.duration : waveform?.duration || state.selected?.duration);
+  };
+  for (const event of ['play', 'pause', 'timeupdate', 'loadedmetadata', 'emptied', 'ended']) player.addEventListener(event, updateTransport);
+  player.controls = false; player.preload = 'auto';
+  const extras = document.createElement('details'); extras.className = 'native-overflow playback-extra';
+  const extraTrigger = document.createElement('summary'); extraTrigger.textContent = '•••'; extraTrigger.setAttribute('aria-label', '播放更多操作');
+  const extraBody = document.createElement('div'); extraBody.className = 'native-menu';
+  extraBody.append($('add-mark'), $('stop-loop'), $('loop-status'));
+  extras.append(extraTrigger, extraBody);
+  const speed = $('play-speed'); speed.setAttribute('aria-label', '播放速度');
+  for (const option of speed.options) option.textContent = option.value + '×';
+  transport.append(play, $('skip-back'), $('skip-forward'), $('play-waveform'), clock, speed, extras);
+  dock.prepend(transport); dock.querySelector('.playback-controls').remove();
+  updateTransport();
   const seekAndPlay = time => action(async () => { player.currentTime = Math.max(0, time); await player.play(); });
-  const skip = delta => seekAndPlay(Math.min(Number.isFinite(player.duration) ? Math.max(0, player.duration - .2) : Infinity, player.currentTime + delta));
-  $('skip-back').textContent = '后退 15 秒'; $('skip-forward').textContent = '前进 15 秒';
+  const skip = delta => { const duration = Number.isFinite(player.duration) ? player.duration : waveform?.duration || state.selected?.duration || Infinity; return seekAndPlay(Math.min(Math.max(0, duration - .2), player.currentTime + delta)); };
+  for (const [id, label, direction] of [['skip-back', '后退 15 秒', -1], ['skip-forward', '前进 15 秒', 1]]) {
+    const control = $(id); control.setAttribute('aria-label', label); control.title = label;
+    control.innerHTML = '<svg viewBox="0 0 28 28" aria-hidden="true"><g transform="' + (direction === 1 ? 'translate(28 0) scale(-1 1)' : '') + '"><path d="M8 7a10 10 0 1 1-3 8M8 2v6H2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></g><text x="14" y="19" text-anchor="middle" font-size="10" fill="currentColor">15</text></svg>';
+  }
   $('skip-back').onclick = () => skip(-15);
   $('skip-forward').onclick = () => skip(15);
   let playRate = 1, rateChanged = false;
@@ -139,13 +141,16 @@ export function installLibraryView(ui) {
     context.fillStyle = style.getPropertyValue('--rose'); context.fillRect(progress*width,0,2,height);
     wave.setAttribute('aria-valuemax',String(waveform.duration));wave.setAttribute('aria-valuenow',String(player.currentTime));
   }
-  wave.onclick = event => { if (waveform) seekAndPlay(Math.max(0, Math.min(waveform.duration, (event.clientX-wave.getBoundingClientRect().left)/wave.clientWidth*waveform.duration))); };
+  const seekPointer = event => { if (waveform) player.currentTime = Math.max(0, Math.min(waveform.duration, (event.clientX-wave.getBoundingClientRect().left)/wave.clientWidth*waveform.duration)); };
+  wave.onpointerdown = event => { if (!waveform) return; wave.setPointerCapture(event.pointerId); seekPointer(event); };
+  wave.onpointermove = event => { if (wave.hasPointerCapture(event.pointerId)) seekPointer(event); };
+  wave.onpointerup = event => { if (wave.hasPointerCapture(event.pointerId)) { seekPointer(event); wave.releasePointerCapture(event.pointerId); } };
   wave.onkeydown = event => { if (!waveform || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return; event.preventDefault(); if (event.key === 'Home') seekAndPlay(0); else if (event.key === 'End') seekAndPlay(Math.max(0, waveform.duration - .2)); else skip(event.key === 'ArrowRight' ? 15 : -15); };
   new ResizeObserver(drawWaveform).observe(wave);
   async function loadWaveform(item) {
     waveID = item.id; waveform = null; drawWaveform(); $('waveform-status').textContent = item.audioAvailable ? '正在读取波形…' : '';
     if (!item.audioAvailable) return;
-    try { const result = await api.waveform(item.id); if (waveID !== item.id) return; waveform = result; $('waveform-status').textContent = ''; drawWaveform(); }
+    try { const result = await api.waveform(item.id); if (waveID !== item.id) return; waveform = result; $('waveform-status').textContent = ''; drawWaveform(); updateTransport(); }
     catch(error) { if (waveID === item.id) $('waveform-status').textContent = '波形不可用：' + error.message; }
   }
   function drawMarks() {
@@ -208,12 +213,16 @@ export function installLibraryView(ui) {
     overview() {
       const stats = dashboard(state.items);
       $('overview-stats').textContent = `${stats.count} 条记录 · ${(stats.seconds / 3600).toFixed(1)} 小时 · 近 7 天 ${stats.week} 条`;
-      $('overview-trend').replaceChildren();
-      const top = Math.max(1,...stats.days.map(day => day.seconds));
-      for (const day of stats.days) { const cell = document.createElement('div'); const meter = document.createElement('meter'); meter.min = 0; meter.max = top; meter.value = day.seconds; const label = document.createElement('small'); label.textContent = `${day.date.getMonth()+1}/${day.date.getDate()} · ${Math.round(day.seconds / 60)} 分`; cell.append(meter,label); $('overview-trend').append(cell); }
-      $('overview-scenes').replaceChildren();
-      for (const scene of stats.scenes.filter(s => s.count)) $('overview-scenes').append(button(`${scene.name} ${scene.count}`, () => { $('filter-scene').value = scene.key; ui.showLibrary(); drawList(); }));
-      if (!$('overview-scenes').childElementCount) $('overview-scenes').textContent = '整理后会在这里显示场景分布';
+      renderDashboardStats(stats, { $, onScene: key => {
+        state.route = { kind: 'all' }; state.quick = 'all'; state.filter = 'all';
+        for (const id of ['search', 'filter-origin', 'filter-material-platform', 'filter-days', 'filter-processing']) $(id).value = '';
+        $('list-sort').value = 'newest'; $('filter-scene').value = key;
+        for (const kind of ['quick', 'filter']) for (const button of document.querySelectorAll(`[data-${kind}]`)) {
+          const active = button.dataset[kind] === 'all';
+          button.classList.toggle('active', active); button.setAttribute('aria-pressed', String(active));
+        }
+        ui.showLibrary(); drawList();
+      } });
       $('overview-queue').textContent = `待整理 ${stats.pending} 条 · ${state.cloudBusy ? '正在处理' : '空闲'}`;
     },
     selection(item) { document.querySelector('.player-dock').hidden = !item.audioAvailable; void loadWaveform(item); segments = structuredClone(item.segments || []); marks = [...(item.marks || [])]; speakers = [...(item.speakers || [])]; loopIndex = null; $('loop-status').textContent = ''; $('personal-notes').value = item.notes || ''; $('record-scene').value = item.scene || ''; drawSegments(); drawMarks(); },

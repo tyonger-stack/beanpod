@@ -1,4 +1,6 @@
 import './i18n.mjs';
+import { DEFAULT_DICTATION_PROMPT } from './dictation-prompt-default.mjs';
+let dictationPromptDirty = false;
 import { symbol } from './symbols.mjs';
 import { installModelRuntimeUI } from './model-runtime-ui.mjs';
 const api = window.beanpod;
@@ -6,6 +8,70 @@ const $ = id => document.getElementById(id);
 const panes = [{ id: 'general', label: '通用', icon: 'gearshape' }, { id: 'dictation', label: '语音输入', icon: 'mic' }, { id: 'models', label: '模型', icon: 'cpu' }, { id: 'vocabulary', label: '词库', icon: 'character.book.closed' }, { id: 'connect', label: '连接', icon: 'link' }];
 let settings;
 let modelRuntimeUI;
+let modelDownloadState;
+let modelDownloadRequest = false;
+const downloading = state => ['preparing', 'downloading', 'verifying', 'calibrating', 'activating', 'cancelling'].includes(state?.phase);
+function modelDownloadInfo() {
+  const state = modelDownloadState || settings?.modelDownloadState || { phase: settings?.modelDownloadActive ? 'downloading' : 'idle' };
+  let message = '';
+  if (state.phase === 'preparing') message = localized('准备下载…', 'Preparing download…');
+  if (state.phase === 'downloading') message = Number.isFinite(state.total) && state.total > 0 ? `${((state.received || 0) / 1048576).toFixed(0)} / ${(state.total / 1048576).toFixed(0)} MB` : localized('正在下载…', 'Downloading…');
+  if (state.phase === 'verifying') message = localized('正在校验并启用模型…', 'Verifying and activating model…');
+  if (state.phase === 'calibrating') message = localized('正在用本机样本测试转写速度…', 'Measuring transcription speed with a local audio sample…');
+  if (state.phase === 'activating') message = localized('正在启用模型…', 'Activating model…');
+  if (state.phase === 'cancelling') message = localized('正在取消下载…', 'Cancelling download…');
+  if (state.phase === 'cancelled') message = localized('已取消下载。', 'Download cancelled.');
+  if (state.phase === 'complete') message = localized('校验通过，已启用所选模型。', 'Verified and activated the selected model.');
+  if (state.phase === 'failed') message = localized('下载失败：', 'Download failed: ') + (state.error || '');
+  if (state.message && ['preparing', 'downloading', 'calibrating', 'complete'].includes(state.phase)) {
+    if (window.beanpodI18n?.language !== 'en') message = state.phase === 'downloading' ? state.message + ' · ' + message : state.message;
+    else if (state.id === 'qwen3-asr-dflash-0.6B' && ['preparing', 'downloading'].includes(state.phase)) message = 'Preparing the smaller model after the hardware test. ' + message;
+  }
+  const canCancel = ['preparing', 'downloading', 'calibrating'].includes(state.phase) || (state.phase === 'verifying' && state.id?.startsWith('qwen3-asr-dflash-'));
+  return { ...state, busy: downloading(state), canCancel, message };
+}
+function renderModelDownload() {
+  const info = modelDownloadInfo();
+  $('download-qwen').disabled = info.busy;
+  $('cancel-model-download').disabled = !info.canCancel;
+  $('download-model-choice').disabled = info.busy;
+  if (info.busy && info.id) $('download-model-choice').value = info.id;
+  $('model-download-progress').dataset.noI18n = '';
+  $('model-download-progress').textContent = info.message;
+}
+async function refreshModelDownload() {
+  settings = await api.getSettings();
+  renderSettings();
+  await modelRuntimeUI?.inspect(true);
+}
+async function startModelDownload(id) {
+  if (modelDownloadInfo().busy) return false;
+  if (!settings.downloadableModels.some(model => model.id === id)) throw new Error(localized('此模型不在下载目录中。', 'This model is not in the download catalog.'));
+  modelDownloadRequest = true;
+  modelDownloadState = { id, phase: 'preparing', received: 0, total: settings.downloadableModels.find(model => model.id === id).bytes, error: '' };
+  renderModelDownload(); modelRuntimeUI?.render(settings);
+  try {
+    const success = await api.downloadModel(id);
+    modelDownloadState = { ...modelDownloadState, phase: success ? 'complete' : 'cancelled', error: '' };
+    return success;
+  } catch (error) {
+    const cancelled = ['cancelling', 'cancelled'].includes(modelDownloadState.phase);
+    modelDownloadState = { ...modelDownloadState, phase: cancelled ? 'cancelled' : 'failed', error: cancelled ? '' : error.message };
+    return false;
+  } finally {
+    modelDownloadRequest = false;
+    renderModelDownload(); modelRuntimeUI?.render(settings);
+    try { await refreshModelDownload(); } catch (error) { $('settings-status').textContent = error.message; }
+  }
+}
+async function cancelModelDownload() {
+  const info = modelDownloadInfo();
+  if (!info.canCancel) return;
+  modelDownloadState = { ...info, phase: 'cancelling' };
+  renderModelDownload(); modelRuntimeUI?.render(settings);
+  try { await api.cancelModelDownload(); }
+  catch (error) { modelDownloadState = info; renderModelDownload(); modelRuntimeUI?.render(settings); $('settings-status').textContent = error.message; }
+}
 const localized = (zh, en) => window.beanpodI18n?.language === 'en' ? en : zh;
 let activePane = 'general';
 let connectionState;
@@ -64,8 +130,8 @@ function renderSettings() {
   const downloadChoice = $('download-model-choice').value;
   $('download-model-choice').replaceChildren(...settings.downloadableModels.map(model => new Option(`${model.name} · ${(model.bytes / 1e9).toFixed(2)} GB`, model.id)));
   if (downloadChoice) $('download-model-choice').value = downloadChoice;
-  $('download-qwen').disabled = settings.modelDownloadActive === true;
-  $('cancel-model-download').disabled = settings.modelDownloadActive !== true;
+  if (settings.modelDownloadState && !modelDownloadRequest) modelDownloadState = settings.modelDownloadState;
+  renderModelDownload();
   if (settings.mcpCommand) { $('mcp-command').value = settings.mcpCommand.includes('--library') ? settings.mcpCommand : `"${settings.mcpCommand}" --library "C:\\资料库的绝对路径" mcp`; }
   for (const button of document.querySelectorAll('[data-appearance]')) {
     const selected = button.dataset.appearance === settings.appearance;
@@ -96,6 +162,14 @@ function renderSettings() {
 }
 function renderSupplementarySettings() {
   if (!settings) return;
+  $('dictation-realtime-label').textContent = localized('说话时显示文字', 'Show words while speaking');
+  $('dictation-realtime-help').textContent = localized('使用本机 Qwen3-ASR 和麦克风时，按住快捷键预览，松开后输入定稿。', 'With local Qwen3-ASR and a microphone, hold the shortcut to preview and release it to insert the final text.');
+  if (!dictationPromptDirty) $('dictation-prompt').value = settings.dictationPrompt?.trim() ? settings.dictationPrompt : DEFAULT_DICTATION_PROMPT;
+  if (['提示词已保存。', 'Prompt saved.'].includes($('dictation-prompt-status').textContent)) $('dictation-prompt-status').textContent = localized('提示词已保存。', 'Prompt saved.');
+  $('dictation-prompt-label').textContent = localized('听写整理提示词', 'Dictation cleanup prompt');
+  $('dictation-prompt-help').textContent = localized('仅用于语音输入。开启「把口语理顺再输入」或转写完成后纠错时生效，沿用所选模型路由。不会改变录音时或录音完成后的逐句纠错。留空使用默认提示词，最多 8000 字。', 'Applies only to dictation when cleanup or transcript assistance is enabled, using the selected model route. Does not change live or recorded sentence correction. Leave blank for the default. Maximum 8,000 characters.');
+  $('dictation-prompt-apply').textContent = localized('使用这个提示词', 'Use this prompt');
+  $('dictation-prompt-reset').textContent = localized('恢复默认提示词', 'Restore default prompt');
   const enabled = Boolean(settings.dictationEnabled);
   const toggle = settings.dictationMode === 'toggle';
   $('dictation-enable-label').textContent = toggle ? localized('按一下开始录音，再按一下输入文字', 'Press once to record, then again to insert text') : localized('按住按键录音，松开输入文字', 'Hold a key to record, release to insert text');
@@ -104,7 +178,8 @@ function renderSupplementarySettings() {
   $('dictation-usage').setAttribute('aria-disabled', String(!enabled));
   for (const control of $('dictation-usage').querySelectorAll('input,select,button')) control.disabled = !enabled || ['dictation-retention','share-dictation'].includes(control.id) && !settings.dictationHistory;
   const allowed = settings.dictationAccessibility;
-  $('dictation-accessibility-label').textContent = api.platform === 'darwin' ? localized('辅助功能', 'Accessibility') : localized('输入到其他应用', 'Insert text into other apps');
+  $('mac-accessibility-settings').hidden = api.platform !== 'darwin';
+  $('dictation-accessibility-label').textContent = localized('辅助功能', 'Accessibility');
   $('dictation-permission').textContent = allowed === true ? localized('已允许', 'Allowed') : allowed === false ? localized('未允许', 'Not allowed') : localized('由系统管理', 'Managed by the system');
   $('dictation-permission').classList.toggle('ok', allowed === true);
   if (connectionState) renderConnections();
@@ -148,6 +223,19 @@ async function refreshDictationStatus(){
   const output=$('dictation-shortcut-status');
   try{const result=await api.dictation('status');output.textContent=result.error || (!result.enabled?localized('全局快捷键已关闭。','Global shortcut is disabled.'):result.shortcutRegistered?localized('已注册快捷键 '+result.shortcut,'Registered shortcut: '+result.shortcut):localized('快捷键被占用，请选择其他按键。','This shortcut is unavailable. Choose another key.'));}catch(error){output.textContent=error.message;}
 }
+$('dictation-prompt').oninput = () => { dictationPromptDirty = true; $('dictation-prompt-status').textContent = ''; };
+async function applyDictationPrompt(value) {
+  const controls = ['dictation-prompt', 'dictation-prompt-apply', 'dictation-prompt-reset'].map($);
+  controls.forEach(control => { control.disabled = true; });
+  try {
+    await api.updateSettings({ dictationPrompt: value.trim() ? value : '' });
+    settings = await api.getSettings(); dictationPromptDirty = false; renderSupplementarySettings();
+    $('dictation-prompt-status').textContent = localized('提示词已保存。', 'Prompt saved.');
+  } catch (error) { $('dictation-prompt-status').textContent = error.message; }
+  finally { controls.forEach(control => { control.disabled = false; }); }
+}
+$('dictation-prompt-apply').onclick = () => applyDictationPrompt($('dictation-prompt').value);
+$('dictation-prompt-reset').onclick = () => applyDictationPrompt('');
 $('dictation-status-check').onclick=refreshDictationStatus;
 $('settings-dictation-trial').onclick=()=>api.dictation('trial').catch(error=>{$('dictation-shortcut-status').textContent=error.message;});
 for (const element of document.querySelectorAll('[data-preference]')) element.onchange = () => savePreference({ [element.dataset.preference]: element.type === 'checkbox' ? element.checked : element.dataset.preference === 'dictationRetentionDays' ? Number(element.value) : element.value });
@@ -182,6 +270,8 @@ for (const button of document.querySelectorAll('[data-model-kind]')) button.oncl
 $('cloud-preset').onchange = () => {
   const preset = settings.modelPresets.find(value => value.id === $('cloud-preset').value);
   $('cloud-url').value = preset.baseURL; $('cloud-model').value = preset[editingKind.startsWith('asr') ? 'asr' : 'analysis'];
+  if (editingKind.startsWith('asr')) $('cloud-timestamps').checked = preset.timestamps !== false;
+  if (preset.timeoutSeconds) $('cloud-timeout').value = preset.timeoutSeconds;
 };
 $('cloud-close').onclick = () => $('cloud-dialog').close();
 $('cloud-dialog').addEventListener('close', () => { $('cloud-key').value = ''; });
@@ -216,19 +306,19 @@ try { settings = await api.getSettings(); renderSettings(); }
 catch (error) { $('settings-status').textContent = `无法读取设置：${error.message}`; }
 
 for (const button of document.querySelectorAll('[data-local-provider]')) button.onclick = async () => {
-  try { if (await api.chooseLocalModel(button.dataset.localProvider)) { settings = await api.getSettings(); renderSettings(); $('settings-status').textContent = '本机模型设置已保存。'; } }
+  try { if (await api.chooseLocalModel(button.dataset.localProvider)) { settings = await api.getSettings(); renderSettings(); await modelRuntimeUI?.inspect(true); $('settings-status').textContent = '本机模型设置已保存。'; } }
   catch (error) { $('settings-status').textContent = error.message; }
 };
-$('bundled-model').onclick = async () => { try { await api.useBundledModel(); settings = await api.getSettings(); renderSettings(); $('settings-status').textContent = '已选用内置离线转写。'; } catch (error) { $('settings-status').textContent = error.message; } };
+$('bundled-model').onclick = async () => { try { await api.useBundledModel(); settings = await api.getSettings(); renderSettings(); await modelRuntimeUI?.inspect(true); $('settings-status').textContent = '已选用内置离线转写。'; } catch (error) { $('settings-status').textContent = error.message; } };
 
-api.onModelDownload(progress => { $('download-qwen').disabled = progress.received !== progress.total; $('cancel-model-download').disabled = progress.received === progress.total; $('model-download-progress').textContent = `${(progress.received / 1048576).toFixed(0)} / ${(progress.total / 1048576).toFixed(0)} MB`; });
-$('download-qwen').onclick = async () => {
-  $('download-qwen').disabled = true; $('cancel-model-download').disabled = false; $('model-download-progress').textContent = '准备下载…';
-  try { if (await api.downloadModel($('download-model-choice').value)) { settings = await api.getSettings(); renderSettings(); $('model-download-progress').textContent = '校验通过，已启用所选模型。'; } else $('model-download-progress').textContent = '未开始下载。'; }
-  catch (error) { $('model-download-progress').textContent = error.message; }
-  finally { $('download-qwen').disabled = false; $('cancel-model-download').disabled = true; }
-};
-$('cancel-model-download').onclick = () => api.cancelModelDownload();
+api.onModelDownload(progress => {
+  modelDownloadState = { ...modelDownloadState, ...progress, phase: progress.phase || (progress.received === progress.total ? 'verifying' : 'downloading') };
+  renderModelDownload(); modelRuntimeUI?.render(settings);
+  if (!downloading(modelDownloadState) && !modelDownloadRequest) void refreshModelDownload().catch(error => { $('settings-status').textContent = error.message; });
+});
+$('download-qwen').onclick = () => startModelDownload($('download-model-choice').value).catch(error => { $('settings-status').textContent = error.message; });
+$('cancel-model-download').onclick = cancelModelDownload;
+window.addEventListener('beanpod-language', renderModelDownload);
 
 $('check-system-speech').onclick = async () => {
   $('check-system-speech').disabled = true;
@@ -238,4 +328,16 @@ $('check-system-speech').onclick = async () => {
 };
 $('use-system-speech').onclick = async () => { try { await api.useSystemRecognizer($('system-speech-language').value); settings = await api.getSettings(); renderSettings(); $('system-speech-status').textContent = '已选用系统本机识别。首次转写可能需要系统授权。'; } catch (error) { $('system-speech-status').textContent = error.message; } };
 
-modelRuntimeUI = installModelRuntimeUI({ api, getSettings: () => settings, reload: async () => { settings = await api.getSettings(); renderSettings(); } });
+modelRuntimeUI = installModelRuntimeUI({ api, getModelDownload: modelDownloadInfo, startModelDownload, cancelModelDownload, getSettings: () => settings, reload: async () => { settings = await api.getSettings(); renderSettings(); } });
+
+function renderLiveAssistSetting() {
+  const english = window.beanpodI18n?.language === 'en';
+  const label = english ? 'Correct captions during recording' : '录音时纠错';
+  $('live-assist-label').textContent = label;
+  $('live-transcript-assist').setAttribute('aria-label', label);
+  $('live-assist-help').textContent = english
+    ? 'Off by default. Select a correction route above to activate. Enables live ASR using the current transcription route, which may send audio to a configured cloud service. Original text appears first; recent drafts may be corrected once with following context, then fixed. Local-only never falls back remotely. The Analysis route sends only caption text and relevant vocabulary to your configured service for correction, not audio.'
+    : '默认关闭。先选择上方纠错路由才能生效，并自动开启实时转写。实时转写使用当前转写引擎，可能向所配置云端服务发送音频。先显示原文，最近草稿可结合后文修订一次，确认后固定。仅本机不会远程回退；整理模型路由只向所配置服务发送字幕文字和相关词库用于纠错，不发送音频。';
+}
+renderLiveAssistSetting();
+window.addEventListener('beanpod-language', renderLiveAssistSetting);

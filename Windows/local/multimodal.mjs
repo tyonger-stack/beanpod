@@ -3,6 +3,7 @@ import os from 'node:os';
 import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import { normalizeAudio } from './audio.mjs';
 import { runAcceleratedCLI } from './cli.mjs';
+import { noteDraftFallback, transcribeWithDraft } from './asr-server.mjs';
 import { findTool, runTool } from '../workbench/tools.mjs';
 export function cleanMultimodalOutput(output, provider) {
   let text = output.replace(/\x1b\[[0-9;]*m/g, '').trim();
@@ -24,7 +25,20 @@ export async function runMultimodal(file, config, { signal } = {}) {
     const audio = await normalizeAudio(file, dir, { signal });
     await runTool(await findTool('ffmpeg'), ['-hide_banner', '-loglevel', 'error', '-nostdin', '-i', audio, '-f', 'segment', '-segment_time', '25', '-c:a', 'pcm_s16le', path.join(dir, 'clip-%06d.wav')], { signal, timeout: 300000 });
     const parts = [];
+    let useDraft = config.provider === 'qwen-asr' && config.draftPath && config.serverPath && config.draftEnabled !== false;
     for (const name of (await readdir(dir)).filter(name => /^clip-\d+\.wav$/.test(name)).sort()) {
+      if (useDraft) {
+        try {
+          const output = await transcribeWithDraft(path.join(dir, name), config, { signal });
+          // Newer Qwen3-ASR chat templates return the decoded text separately from the language prefix.
+          parts.push(output.includes('<asr_text>') ? cleanMultimodalOutput(output, config.provider) : output.trim());
+          continue;
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          useDraft = false;
+          noteDraftFallback(config);
+        }
+      }
       const args = ['-m', config.modelPath, '--mmproj', config.projectorPath, '--audio', path.join(dir, name), '-p', config.provider === 'qwen-asr' ? ' ' : 'Transcribe the audio verbatim in its original language. Use Simplified Chinese for Chinese speech. Output only the transcription.', '-n', '2048', '-c', '8192'];
       if (config.provider === 'gemma-asr') args.push('--jinja');
       const output = await runAcceleratedCLI(config, args, { signal, timeoutSeconds: config.timeoutSeconds || 300, kind: 'asr' });

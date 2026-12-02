@@ -1,4 +1,7 @@
 {
+  "收起侧边栏": "Collapse sidebar",
+  "展开侧边栏": "Expand sidebar",
+  "搜索知识库": "Search knowledge base",
   "生成改写": "Generate rewrite",
   "取消改写": "Cancel rewrite",
   "正在改写…": "Rewriting…",
@@ -469,5 +472,10 @@
   "正在打开麦克风…": "Opening microphone…",
   "麦克风已成功打开，测试结束。未保存录音。": "Microphone opened successfully. Test finished. No recording was saved.",
   "录音时可用 Ctrl / Command + R 暂停或继续。系统声音需要选择“电脑里的声音”，并按系统提示授权。蓝牙设备请在连接页面选择。": "Press Ctrl / Command + R to pause or resume recording. Choose computer audio and follow system permission prompts to record playback. Select Bluetooth devices on the connection page.",
-  "录音已导入，请重新连接设备刷新列表。": "Recordings were imported. Reconnect the device to refresh its list."
+  "录音已导入，请重新连接设备刷新列表。": "Recordings were imported. Reconnect the device to refresh its list.",
+  "转写完成后纠错": "Correct completed transcripts",
+  "关闭纠错": "Correction off",
+  "仅本机文字模型": "Local text model only",
+  "使用整理模型路由": "Use analysis model route",
+  "仅本机不会回退到云端。整理模型路由可能向所配置服务发送文字稿和相关词库，不发送音频。保留原文；只处理最终结果，失败时使用原文。": "Local mode never falls back to cloud. The analysis route may send transcripts and relevant vocabulary to the configured service, never audio. Originals are kept. Only final results are processed; failures keep the original."
 }

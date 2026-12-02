@@ -12,7 +12,7 @@ export function createRecordingStage(callbacks = {}, parent = document.body) {
   const stage = document.createElement('section');
   stage.id = 'recording-stage'; stage.hidden = true; stage.setAttribute('role', 'dialog'); stage.setAttribute('aria-modal', 'true'); stage.setAttribute('aria-label', '录音舞台');
   stage.innerHTML = `<header class="stage-top"><span class="stage-dot"></span><strong id="stage-status"></strong><span id="stage-source"></span><button id="stage-collapse" title="收起舞台，录音继续进行">${symbol('chevron.down')}收起</button></header>
-    <div class="stage-body"><div class="stage-timer"><img src="${new URL('./assets/MiBox.png', import.meta.url).href}" alt=""><svg id="stage-remote" hidden viewBox="0 0 80 160" aria-label="小米遥控器"><rect x="15" y="3" width="50" height="154" rx="22" fill="currentColor"/><circle cx="40" cy="45" r="17" fill="var(--stage-bg,#faf9f7)"/><circle cx="40" cy="45" r="8" fill="currentColor"/><circle cx="40" cy="82" r="6" fill="var(--stage-bg,#faf9f7)"/><rect x="34" y="100" width="12" height="30" rx="6" fill="var(--stage-bg,#faf9f7)"/></svg><div class="stage-clock" aria-label="已录时长"><span id="stage-time">00:00</span><small id="stage-tenth">.0</small></div></div><canvas id="stage-wave" aria-label="正在录音的声音波形"></canvas><div id="stage-speaker" data-no-i18n></div><div id="stage-caption" data-no-i18n></div><div id="stage-transcript" data-no-i18n hidden></div></div>
+    <div class="stage-body"><div class="stage-timer"><img src="${new URL('./assets/MiBox.png', import.meta.url).href}" alt=""><svg id="stage-remote" hidden viewBox="0 0 80 160" aria-label="小米遥控器"><rect x="15" y="3" width="50" height="154" rx="22" fill="currentColor"/><circle cx="40" cy="45" r="17" fill="var(--stage-bg,#faf9f7)"/><circle cx="40" cy="45" r="8" fill="currentColor"/><circle cx="40" cy="82" r="6" fill="var(--stage-bg,#faf9f7)"/><rect x="34" y="100" width="12" height="30" rx="6" fill="var(--stage-bg,#faf9f7)"/></svg><div class="stage-clock" aria-label="已录时长"><span id="stage-time">00:00</span><small id="stage-tenth">.0</small></div></div><canvas id="stage-wave" aria-label="正在录音的声音波形"></canvas><div id="stage-speaker" data-no-i18n></div><div id="stage-caption" data-no-i18n></div><small id="stage-assist-state" data-no-i18n></small><div id="stage-transcript" data-no-i18n hidden></div></div>
     <footer class="stage-controls"><button id="stage-mark">${symbol('flag.fill')}<span>标重点</span></button><button id="stage-pause">${symbol('pause.fill')}<span>暂停</span></button><span class="stage-spacer"></span><div class="stage-reading-controls" hidden><button id="stage-vocabulary" title="关键词纠错">关键词纠错</button><button id="stage-tidy" aria-pressed="false">去语气词</button><button id="stage-font-smaller" aria-label="字小一点">${symbol('textformat.size.smaller')}</button><button id="stage-font-larger" aria-label="字大一点">${symbol('textformat.size.larger')}</button><button id="stage-copy" aria-label="拷贝全部文字">${symbol('doc.on.doc')}</button></div><button id="stage-reading">${symbol('text.alignleft')}<span>全部文字</span></button><button id="stage-finish">${symbol('stop.fill')}<span>结束</span></button></footer>`;
   const dock = document.createElement('section'); dock.id = 'recording-dock'; dock.hidden = true; dock.setAttribute('aria-label', '录音控制');
   dock.innerHTML = `<span class="stage-dot"></span><button id="stage-reopen" title="展开录音舞台"><span id="stage-dock-time">00:00</span></button><canvas id="stage-dock-wave" aria-label="录音波形"></canvas><span id="stage-dock-status" hidden></span><button id="stage-dock-pause" aria-label="暂停录音">${symbol('pause.fill')}</button><button id="stage-dock-finish" aria-label="结束录音">${symbol('stop.fill')}<span>结束</span></button>`;
@@ -36,9 +36,13 @@ export function createRecordingStage(callbacks = {}, parent = document.body) {
   el('stage-tidy').onclick = () => settings({liveTidy: !model.liveTidy});
   el('stage-font-smaller').onclick = () => settings({liveFontSize: Math.max(14, model.liveFontSize - 2)});
   el('stage-font-larger').onclick = () => settings({liveFontSize: Math.min(48, model.liveFontSize + 2)});
-  el('stage-copy').onclick = async () => { try { await navigator.clipboard.writeText(model.segments.map(segment => text(segment.text)).join('\n')); el('stage-copy').title = '已拷贝'; } catch (error) { callbacks.onError?.(error); } };
+  el('stage-copy').onclick = async () => { try { await navigator.clipboard.writeText(model.segments.map(segment => text(segment.clean || segment.text)).join('\n')); el('stage-copy').title = '已拷贝'; } catch (error) { callbacks.onError?.(error); } };
   const speakerName = segment => segment?.speaker == null ? '' : model.speakers?.[segment.speaker] || `说话人 ${Number(segment.speaker)+1}`;
   const text = value => model.liveTidy ? tidyText(value) : value;
+  const assistState = segment => {
+    const english = window.beanpodI18n?.language === 'en';
+    return ({ pending: english ? 'Original · correction pending' : '原文 · 待纠错', draft: english ? 'Draft · may revise once' : '草稿 · 可再修订一次', confirmed: english ? 'Confirmed · fixed' : '已确认 · 不再改写' })[segment?.state] || '';
+  };
   function render() {
     const isRemote = model.sourceKind === 'xiaomi';stage.querySelector('.stage-timer img').hidden=isRemote;el('stage-remote').toggleAttribute('hidden',!isRemote);
     const paused = model.phase === 'paused', saving = model.phase === 'saving';
@@ -62,12 +66,14 @@ export function createRecordingStage(callbacks = {}, parent = document.body) {
     el('stage-transcript').hidden = !reading; el('stage-caption').hidden = reading;
     el('stage-speaker').textContent = speakerName(model.segments.at(-1));
     el('stage-speaker').hidden = reading || !el('stage-speaker').textContent;
-    el('stage-caption').textContent = model.segments.length ? text(model.segments.at(-1).text) : model.note || '录音结束后会完整转写、整理成纪要。';
+    el('stage-caption').textContent = model.segments.length ? text(model.segments.at(-1).clean || model.segments.at(-1).text) : model.note || '录音结束后会完整转写、整理成纪要。';
+    el('stage-assist-state').textContent = assistState(model.segments.at(-1));
+    el('stage-assist-state').hidden = reading || !model.segments.at(-1)?.state;
     el('stage-caption').classList.toggle('stage-has-caption', Boolean(model.segments.length));
     const key = JSON.stringify([model.segments, model.speakers, model.liveTidy, model.liveFontSize, model.note, paused]);
     if (key !== transcriptKey) {
       transcriptKey = key; const transcript = el('stage-transcript'); transcript.replaceChildren(); transcript.style.fontSize = `${model.liveFontSize}px`;
-      for (const segment of model.segments) { const row = document.createElement('div'); row.className = 'stage-segment'; const time = document.createElement('time'); time.textContent = stageClock(segment.start); const words = document.createElement('span'); words.textContent = text(segment.text); const speaker = document.createElement('small'); speaker.className = 'stage-speaker-name'; speaker.textContent = speakerName(segment); row.append(time, speaker, words); transcript.append(row); }
+      for (const segment of model.segments) { const row = document.createElement('div'); row.className = 'stage-segment'; const time = document.createElement('time'); time.textContent = stageClock(segment.start); const words = document.createElement('span'); words.textContent = text(segment.clean || segment.text); const speaker = document.createElement('small'); speaker.className = 'stage-speaker-name'; speaker.textContent = speakerName(segment); row.dataset.segmentId = segment.id || ''; row.dataset.state = segment.state || ''; const state = document.createElement('small'); state.className = 'stage-assist-state'; state.textContent = assistState(segment); words.append(document.createElement('br'), state); row.append(time, speaker, words); transcript.append(row); }
       const tail = document.createElement('p'); tail.textContent = paused ? '已暂停' : model.note || '在听…'; transcript.append(tail); transcript.scrollTop = transcript.scrollHeight;
     }
     visibility();

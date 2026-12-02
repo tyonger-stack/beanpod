@@ -1,0 +1,20 @@
+.native-stats>summary{cursor:pointer;padding:4px 0;font-variant-numeric:tabular-nums}
+#overview .dashboard-stats-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;margin-top:16px}
+#overview .stats-card{min-width:0;margin:0;padding:16px 18px;border:1px solid var(--line);border-radius:10px;background:var(--shell-surface,var(--surface));box-shadow:none}
+#overview .stats-card h2{margin:0 0 14px;font-size:14px;font-weight:600;color:var(--ink)}
+#overview #overview-trend{display:block;min-height:150px}
+#overview-trend svg{display:block;width:100%;height:150px;overflow:visible;stroke:none}
+.stats-axis{fill:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
+.stats-grid-line{stroke:var(--line);stroke-width:1;stroke-dasharray:2 3}
+.stats-bar,.stats-scene-fill{fill:var(--rose);background:linear-gradient(180deg,color-mix(in srgb,var(--rose) 78%,white),var(--rose))}
+#overview #overview-scenes{display:flex;flex-direction:column;align-items:stretch;gap:8px;min-height:150px}
+#overview-scenes button.stats-scene{display:grid;grid-template-columns:18px 40px minmax(24px,1fr) 110px;align-items:center;gap:8px;padding:0;min-height:20px;background:transparent;border:0;border-radius:4px;text-align:left;color:var(--ink);font-size:13px;font-weight:400}
+#overview-scenes button.stats-scene:hover{background:var(--warm100)}
+.stats-scene-icon{display:flex;color:var(--muted)}.stats-scene-icon .app-symbol{width:16px;height:16px}
+.stats-scene-track{height:10px;display:block}.stats-scene-fill{height:10px;min-width:4px;display:block;border-radius:99px}
+.stats-scene-count{text-align:right;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.stats-empty{color:var(--muted);font-size:13px;line-height:1.5;margin:0;min-height:150px;display:flex;align-items:center}
+#overview-scenes .stats-empty{align-items:flex-start}
+#overview .stats-topics-card{margin-top:16px}.stats-topics-card[hidden]{display:none!important}
+#overview-topics{display:flex;gap:6px;flex-wrap:wrap}.stats-topic{border-radius:99px;background:color-mix(in srgb,var(--line) 60%,transparent);padding:5px 10px;font-size:13px;color:var(--ink);white-space:pre-wrap}
+@media(max-width:850px){#overview .dashboard-stats-grid{grid-template-columns:1fr}}

@@ -1,3 +1,4 @@
+import { dashboardStats, statsSummary } from './dashboard-stats.mjs';
 import {symbol} from './symbols.mjs';
 import {sharedLinks} from './link/index.mjs';
 import {importDashboardLink} from './workbench-ui.mjs';
@@ -9,13 +10,32 @@ const element=(tag,text,cls)=>{
 function button(text,fn,cls) {
   const b=element('button',text,cls);b.type='button';b.onclick=()=>ui.action(fn);return b;
 }
-const style=element('link');style.rel='stylesheet';style.href='native-shell.css';document.head.append(style);
 const sidebar=document.querySelector('.sidebar'), toolbar=document.querySelector('.utility-bar'), overview=$('overview');
 const pageTitle=element('strong'),pageSubtitle=element('small'), heading=element('div',undefined,'native-page-title');
 heading.append(pageTitle,pageSubtitle);toolbar.firstElementChild.replaceWith(heading);toolbar.classList.add('titlebar-drag');
 const collapse=$('sidebar-collapse'),reopen=button('',()=>toggleSidebar(false),'sidebar-reopen');
-reopen.setAttribute('aria-label','展开侧边栏');reopen.innerHTML='<span class="splitview-glyph" aria-hidden="true"></span>';toolbar.prepend(reopen);
-function toggleSidebar(hidden){document.body.classList.toggle('sidebar-hidden',hidden);(hidden?reopen:collapse).focus();}
+reopen.title='展开侧边栏';reopen.setAttribute('aria-label','展开侧边栏');reopen.innerHTML='<span class="splitview-glyph" aria-hidden="true"></span>';toolbar.prepend(reopen);
+if (api.platform === 'win32') {
+  const titlebar = element('header', undefined, 'windows-titlebar titlebar-drag');
+  const actions = element('div', undefined, 'windows-titlebar-actions');
+  const knowledgeSearch = button('', () => {
+    if (!$('recording-stage').hidden) $('stage-collapse').click();
+    $('show-knowledge').click();
+  });
+  knowledgeSearch.id = 'sidebar-knowledge-search';
+  knowledgeSearch.title = '搜索知识库';
+  knowledgeSearch.setAttribute('aria-label', '搜索知识库');
+  knowledgeSearch.innerHTML = symbol('magnifyingglass');
+  actions.append(collapse, reopen, knowledgeSearch);
+  titlebar.append(actions);
+  document.body.prepend(titlebar);
+}
+collapse.setAttribute('aria-expanded', 'true');
+reopen.setAttribute('aria-expanded', 'false');
+function toggleSidebar(hidden){
+  document.body.classList.toggle('sidebar-hidden',hidden);
+  (hidden?reopen:collapse).focus();
+}
 collapse.onclick=()=>toggleSidebar(true);
 const sideNav=document.querySelector('.sidebar-nav');
 sideNav.append($('show-dictation'),$('show-knowledge'));
@@ -72,14 +92,13 @@ url.oninput=()=>{go.disabled=!getURL();};form.onsubmit=async event=>{
 form.append(url,go);const recentLinks=element('div',undefined,'native-recent-links');
 linkCard.append(linkHead,form,element('small','支持抖音、B 站、YouTube、TikTok、X 等公开内容。导入后和录音放在一起，可以拆解写法、照结构仿写。'),recentLinks);
 columns.after(linkCard);
-const statsCard=$('overview-trend').closest('section'),stats=element('details',undefined,'native-stats');
+const statsCard=$('dashboard-stats-content'),stats=element('details',undefined,'native-stats');
 const statsLabel=element('summary');stats.append(statsLabel,statsCard);linkCard.after(stats);$('overview-stats').hidden=true;
 stats.open=localStorage.getItem('dashShowStats')==='true';stats.ontoggle=()=>localStorage.setItem('dashShowStats',String(stats.open));
 const pending=element('section',undefined,'native-pending');hero.after(pending);
 const diagnostics=$('dashboard-actions');const allJobs=element('details',undefined,'native-jobs');
 allJobs.append(element('summary','查看处理和下载进度'),diagnostics);stats.after(allJobs);
 let device={connected:false,files:[]}, queue={pending:[],failed:[]}, prefs={},trashCount=0,revision=0;
-const duration=s=>s>=3600?Math.floor(s/3600)+' 小时 '+Math.floor(s%3600/60)+' 分钟':s>=60?Math.floor(s/60)+' 分钟':Math.round(s)+' 秒';
 for(const badge of sideNav.querySelectorAll('.badge')){
   const showCount=()=>{badge.hidden=!Number(badge.textContent);};
   new MutationObserver(showCount).observe(badge,{childList:true,characterData:true,subtree:true});showCount();
@@ -109,8 +128,7 @@ function updateDashboard(){
   if(!prefs.analysisConfigured)pendingLine('还没设置分析模型，暂时只能按关键词粗略分类，出不了完整纪要','去设置',()=>api.openSettings('models'));
   if(busy||queue.failed?.length)pendingLine(busy?'正在处理录音…':queue.failed.length+' 条处理未完成','查看',()=>{allJobs.open=true;allJobs.scrollIntoView({block:'center'});});
   pending.hidden=!pending.children.length;allJobs.hidden=!busy&&!queue.pending?.length&&!queue.failed?.length&&!undownloaded&&!unprocessed.length;
-  const week=own.filter(i=>Date.UTC(2001,0,1)+(i.date||0)*1000 >= Date.now()-7*86400000);
-  stats.hidden=!own.length;statsLabel.textContent=own.length+' 条录音 · '+duration(own.reduce((a,i)=>a+(i.duration||0),0))+' · 近 7 天 '+week.length+' 条';
+  stats.hidden=!own.length;statsLabel.textContent=statsSummary(dashboardStats(items, {}));
   recentLinks.replaceChildren(...items.filter(i=>i.source!=null).slice(0,3).map(i=>button(i.title||'未命名',()=>ui.select(i.id))));
   panelContent.classList.toggle('device-offline',!device.connected);scanner.querySelector('.device-illustration').hidden=!device.connected;
   updateHeading();
@@ -130,4 +148,5 @@ api.getAutomation().then(p=>{
     select.value=p.captureSource;select.dispatchEvent(new Event('change',{bubbles:true}));
   }else reportSource();
 }).catch(e=>ui.status(e.message));
-updateDashboard();void reload().catch(e=>ui.status(e.message));
+updateDashboard();
+await reload();

@@ -1,0 +1,45 @@
+import { _electron as electron } from 'playwright';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { waitForAppWindow } from './app-window-smoke.mjs';
+const root = path.resolve(import.meta.dirname, '..'), out = path.resolve(root, '../.omo/evidence/live-assist-windows');
+await mkdir(out,{recursive:true});
+const app=await electron.launch({args:[root,'--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream'],env:{...process.env,BEANPOD_USER_DATA_DIR:path.join(out,`profile-${Date.now()}`),BEANPOD_LIBRARY_DIR:path.join(out,`library-${Date.now()}`)}});
+const errors=[], network=[];
+try {
+ console.log('launched'); const page=await waitForAppWindow(app);page.on('pageerror',e=>{errors.push(e.message);console.log('PAGE ERROR',e.message);});page.on('request',r=>network.push({url:r.url(),method:r.method()}));
+ console.log('waiting captions or library'); await page.waitForFunction(()=>document.getElementById('count')?.textContent.trim());
+ await page.waitForFunction(()=>Boolean(window.beanpodI18n),null,{timeout:5000}); await page.evaluate(()=>window.beanpodI18n.setLanguage('zh-Hans')); console.log('opening settings',await page.title());
+ await page.evaluate(()=>window.beanpod.openSettings('models'));
+ const settings=await waitForAppWindow(app,'settings.html');await settings.waitForLoadState('domcontentloaded'); console.log('settings URL',settings.url()); await settings.waitForFunction(()=>Boolean(window.beanpodI18n)); await settings.evaluate(()=>window.beanpodI18n.setLanguage('zh-Hans'));
+ console.log('settings opened'); await settings.locator('#live-transcript-assist').waitFor({state:'visible'});
+ assert.equal(await settings.locator('#live-transcript-assist').isChecked(),false);
+ await settings.locator('[data-preference="transcriptAssist"]').selectOption('analysis');
+ await settings.waitForFunction(async()=>(await window.beanpod.getSettings()).transcriptAssist==='analysis');
+ await settings.locator('#live-transcript-assist').check();
+ await settings.waitForFunction(()=>document.getElementById('settings-status').textContent.includes('已保存'));
+ assert.ok((await settings.locator('#live-assist-help').innerText()).includes('不发送音频'));
+ await settings.screenshot({path:path.join(out,'settings-zh.png')});
+ await settings.evaluate(()=>window.beanpodI18n.setLanguage('en'));
+ assert.ok((await settings.locator('#live-assist-help').innerText()).includes('not audio'));
+ await settings.screenshot({path:path.join(out,'settings-en.png')});
+ await settings.close();
+ await app.evaluate(({ipcMain})=>{
+  globalThis.liveFixture={asr:[],assist:[]};
+  ipcMain.removeHandler('cloud:liveTranscribe');ipcMain.handle('cloud:liveTranscribe',(_event,bytes)=>{const b=Buffer.from(bytes);if(b.toString('ascii',0,4)!=='RIFF')throw Error('WAV expected');liveFixture.asr.push(b.length);return {text:'今天天气很好'};});
+  ipcMain.removeHandler('cloud:liveAssist');ipcMain.handle('cloud:liveAssist',async(_event,payload)=>{liveFixture.assist.push(payload);await new Promise(resolve=>setTimeout(resolve,1500));return {id:payload.id,clean:payload.source+'。'};});
+ });
+ const skip=page.getByRole('button',{name:'跳过引导',exact:true}); if(await skip.isVisible())await skip.click();
+ await page.click('#record');await page.locator('#recording-stage').waitFor({state:'visible'});
+ console.log('waiting captions or library'); await page.waitForFunction(()=>document.getElementById('stage-assist-state').textContent.includes('待纠错'),{timeout:20000});
+ assert.equal(await page.locator('#stage-caption').innerText(),'今天天气很好');
+ await page.screenshot({path:path.join(out,'raw-pending.png')});
+ console.log('waiting captions or library'); await page.waitForFunction(()=>document.getElementById('stage-caption').textContent==='今天天气很好。');
+ await page.screenshot({path:path.join(out,'corrected-draft.png')});
+ await page.click('#stage-reading');assert.ok((await page.locator('#stage-transcript').innerText()).includes('草稿'));
+ await page.click('#stage-finish');await page.locator('#keep-card').waitFor({state:'visible'});
+ const fixture=await app.evaluate(()=>liveFixture);assert.ok(fixture.asr.length);assert.ok(fixture.assist.length);assert.equal(errors.length,0);
+ console.log('PASS settings zh/en, fake microphone immediate raw caption, corrected draft, normal save, no page errors');
+ await writeFile(path.join(out,'smoke.json'),JSON.stringify({passed:true,invocation:'node Windows/client/live-assist-smoke.mjs',fixture,errors,network,limitations:'Electron on macOS with Chromium fake microphone and fixture ASR/correction IPC. Actual Windows device, model quality, and physical audio not tested.'},null,2));
+} finally {await app.evaluate(({app})=>app.exit());}

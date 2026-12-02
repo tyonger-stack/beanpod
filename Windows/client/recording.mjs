@@ -1,3 +1,4 @@
+import { createLiveTranscriptAssist } from './live-transcript-assist.mjs';
 import { PCMRecorder, encodeWav } from './pcm-recorder.mjs';
 import { AudioCapture } from './audio-capture.mjs';
 import { createRecordingStage, stageClock } from './stage.mjs';
@@ -28,10 +29,21 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
     if (local) return local;
     return active(remote.phase) ? remote : null;
   }
+  function configureLive(session, prefs = {}) {
+    session.liveEnabled = Boolean(prefs.liveEnabled || (prefs.liveTranscriptAssist && ['local', 'analysis'].includes(prefs.transcriptAssist)));
+    if (prefs.liveTranscriptAssist && ['local', 'analysis'].includes(prefs.transcriptAssist) && !session.assistance) {
+      session.assistance = createLiveTranscriptAssist({ assist: payload => api.liveAssist(payload), cancel: sessionId => { void api.cancelLiveAssist?.(sessionId).catch(() => {}); }, onChange: render,
+        onError: () => { session.note = prefs.language === 'en' ? 'Correction unavailable. Source captions remain visible.' : '纠错暂不可用，原文字幕仍会保留。'; render(); } });
+      session.segments = session.assistance.segments;
+    }
+    if (session.liveEnabled) session.note = '正在实时转写…';
+  }
   function appendTranscript(session, result, start) {
+    if (!active(session.phase)) return;
+    const append = segment => session.assistance ? session.assistance.append(segment) : session.segments.push(segment);
     session.segments ||= [];
-    if (result.segments?.length) session.segments.push(...result.segments.map(segment => ({ ...segment, start: start + segment.start, ...(Number.isFinite(segment.end) ? { end: start + segment.end } : {}) })));
-    else if (result.text) session.segments.push({ start, text: result.text });
+    if (result.segments?.length) result.segments.forEach(segment => append({ ...segment, start: start + segment.start, ...(Number.isFinite(segment.end) ? { end: start + segment.end } : {}) }));
+    else if (result.text) append({ start, text: result.text });
     if (result.speakers) session.speakers = result.speakers;
     render();
   }
@@ -91,9 +103,10 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
     render();
   }
   function finish() {
-    if (!local) return deviceCommand('stop');
+    if (!local) { remote.assistance?.stop(); return deviceCommand('stop'); }
     if (!active(local.phase)) return;
     setClock(local.clock, false);
+    local.assistance?.stop();
     local.phase = 'saving';
     render();
     if (local.mode === 'xiaomi') local.stopRemote?.();
@@ -142,7 +155,7 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
         }).catch(error => status('实时转写失败：' + error.message)).finally(() => { session.liveBusy = false; });
       } });
       recorder.onlimit = () => { status('已达到单次录音容量限制，正在保存。'); finish(); };
-      session.liveEnabled = Boolean((await api.capturePreferences?.())?.liveEnabled);
+      configureLive(session, await api.capturePreferences?.());
       if (session.liveEnabled) session.note = '正在实时转写…';
       if (local !== session || audio.closed) return;
       session.recorder = recorder;
@@ -209,7 +222,7 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
       } catch (error) { fail(error); }
     };
     local = session; setClock(session.clock, true); render(); startTicks();
-    void api.capturePreferences?.().then(prefs => { session.liveEnabled = Boolean(prefs.liveEnabled); if (session.liveEnabled) session.note = '正在实时转写…'; render(); }).catch(fail);
+    void api.capturePreferences?.().then(prefs => { if (local !== session) return; configureLive(session, prefs); render(); }).catch(fail);
   }
   const stopLiveEvents = api.onDeviceEvent?.(message => {
     if (message.type === 'live-error') { remote.note = '实时转写暂不可用：' + message.message; render(); return; }
@@ -246,7 +259,7 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
     if (key === '.') finish();
     if (key === 'l') stage.isOpen() ? stage.collapse() : stage.open();
   });
-  window.addEventListener('unload', () => { clearInterval(timer); stopLiveEvents?.(); void remote.decoder?.close(); keep.dismiss(); stage.destroy(); void local?.audio.close(); });
+  window.addEventListener('unload', () => { clearInterval(timer); local?.assistance?.stop(); remote.assistance?.stop(); stopLiveEvents?.(); void remote.decoder?.close(); keep.dismiss(); stage.destroy(); void local?.audio.close(); });
   render();
   return {
     remoteStart,
@@ -260,12 +273,12 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
     imported(item) { if (item.alreadyImported) return; if (item.askKeep) keep.show(item, '密盒'); else imported(item); },
     hasUnsavedCapture: () => Boolean(local),
     deviceState(connected, phase) {
-      if (!connected || !active(phase)) { void remote.decoder?.close(); remote = { connected, phase: 'idle', marks: [], clock: newClock() }; }
+      if (!connected || !active(phase)) { remote.assistance?.stop(); void remote.decoder?.close(); remote = { connected, phase: 'idle', marks: [], clock: newClock() }; }
       else if (remote.phase !== phase) {
         remote.connected = connected;
         remote.phase = phase; setClock(remote.clock, phase === 'recording');
         const session = remote;
-        void api.capturePreferences?.().then(prefs => { if (remote === session && prefs.liveEnabled && !session.note) { session.note = '正在等待密盒实时音频…'; render(); } }).catch(fail);
+        void api.capturePreferences?.().then(prefs => { if (remote === session) { configureLive(session, prefs); render(); } }).catch(fail);
         startTicks();
       }
       render();

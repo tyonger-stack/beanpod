@@ -22,7 +22,7 @@ export function normalizeNotchState(input = {}) {
     error: typeof input.error === 'string' ? input.error.slice(0, 200) : '',
   };
 }
-export function createNotchState({ changed = () => {}, now = Date.now } = {}) {
+export function createNotchState({ changed = () => {}, now = Date.now, recordingFeedback = true } = {}) {
   let state = { ...normalizeNotchState(), visible: true, expanded: false, pinned: false, feedback: null };
   let collapseAt = 0, feedbackUntil = 0, inside = false;
   const emit = () => changed({ ...state });
@@ -42,7 +42,7 @@ export function createNotchState({ changed = () => {}, now = Date.now } = {}) {
       state = { ...state, ...next };
       const started = !['recording','paused','saving'].includes(previous) && next.phase === 'recording';
       const ended = ['recording','paused','saving'].includes(previous) && next.phase === 'idle';
-      if (state.visible && (started || ended)) {
+      if (recordingFeedback && state.visible && (started || ended)) {
         state.feedback = { kind: started ? 'started' : 'ended', elapsed: started ? next.elapsed : Math.max(next.elapsed, this.lastElapsed || 0) };
         state.expanded = state.pinned = false; collapseAt = 0; feedbackUntil = now() + notchTiming.feedback;
       }
@@ -68,13 +68,24 @@ function windowsMouseClicks(onClick) {
   child.on('error', () => {});
   return () => child.kill();
 }
-export function installNotchPanel({ BrowserWindow, screen, ipcMain, app, mainWindow, preferences = () => ({}), savePreferences = async () => {}, pageURL, preloadPath }) {
+export function installNotchPanel({ BrowserWindow, screen, ipcMain, app, mainWindow, preferences = () => ({}), savePreferences = async () => {}, pageURL, preloadPath, platform = process.platform }) {
   let win, disposed = false, lastBounds, stopClicks, commandBusy = false, lastExpanded = false;
   const contains = point => { const b=win?.getBounds(); return b && point.x >= b.x && point.x < b.x+b.width && point.y >= b.y && point.y < b.y+b.height; };
-  const state = createNotchState({changed: render});
+  const windows = platform === 'win32';
+  const inHotZone = point => {
+    const { x, y, width } = screen.getPrimaryDisplay().bounds;
+    const center = x + width / 2;
+    return point.x >= center - 16 && point.x < center + 16 && point.y >= y && point.y < y + 2;
+  };
+  let wasHot = windows && inHotZone(screen.getCursorScreenPoint());
+  const state = createNotchState({changed: render, recordingFeedback: !windows});
   function render(snapshot) {
     if (!win || win.isDestroyed()) return;
-    if (!snapshot.visible) {win.hide(); stopClicks?.(); stopClicks=undefined;return;}
+    if (!snapshot.visible || (windows && !snapshot.expanded && !snapshot.feedback)) {
+      if (windows) win.setIgnoreMouseEvents(true);
+      win.hide(); stopClicks?.(); stopClicks=undefined;lastExpanded=false;return;
+    }
+    if (windows) win.setIgnoreMouseEvents(false);
     const bounds=notchBounds(screen.getPrimaryDisplay(),snapshot);
     if (JSON.stringify(bounds)!==JSON.stringify(lastBounds)) {win.setBounds(bounds,false);lastBounds=bounds;}
     if (!win.isVisible()) win.showInactive();
@@ -95,8 +106,8 @@ export function installNotchPanel({ BrowserWindow, screen, ipcMain, app, mainWin
   ipcMain.handle('notch:state',event=>{trusted(event);return {...state.get(),language:preferences().language||'system'};});
   ipcMain.handle('notch:action',async(event,action,value)=>{
     trusted(event);
-    if(action==='pin'){state.pin();return true;}
-    if(action==='hover'){if(typeof value !== 'boolean')throw new Error('Invalid hover');state.hover(value);return true;}
+    if(action==='pin'){if(windows && !win.isVisible())return false;state.pin();return true;}
+    if(action==='hover'){if(typeof value !== 'boolean')throw new Error('Invalid hover');if(!windows || win.isVisible())state.hover(value);return true;}
     if(action==='hide'){await savePreferences({notchPanel:false});state.visible(false);return true;}
     if(!['start','computer','device','pause','stop','system','import'].includes(action))throw new Error('Invalid notch action');
     if(action==='system' && typeof value !== 'boolean')throw new Error('Invalid source toggle');
@@ -111,15 +122,25 @@ export function installNotchPanel({ BrowserWindow, screen, ipcMain, app, mainWin
   win.webContents.once('did-finish-load',()=>{render(state.get());const target=mainWindow();if(target && !target.isDestroyed())target.webContents.send('workbench:shortcut',{type:'notchReady'});});
   void win.loadURL(pageURL);
   state.visible(preferences().notchPanel !== false);
-  const reposition=()=>{lastBounds=null;render(state.get());};
+  const reposition=()=>{lastBounds=null;if(windows)wasHot=inHotZone(screen.getCursorScreenPoint());render(state.get());};
   screen.on('display-added',reposition);screen.on('display-removed',reposition);screen.on('display-metrics-changed',reposition);
   const outsideApp=(_event,focused)=>{if(focused!==win && state.get().pinned)state.outsideClick();};
   app.on('browser-window-focus',outsideApp);
-  const timer=setInterval(()=>{if(disposed)return;state.hover(contains(screen.getCursorScreenPoint()));state.tick();},notchTiming.poll);
+  const timer=setInterval(()=>{
+    if(disposed)return;
+    const point=screen.getCursorScreenPoint(), snapshot=state.get();
+    if(windows){
+      const hot=inHotZone(point);
+      const panelOpen = snapshot.expanded || snapshot.feedback;
+      state.hover(panelOpen ? hot || contains(point) : hot && !wasHot);
+      wasHot=hot;
+    } else state.hover(contains(point));
+    state.tick();
+  },notchTiming.poll);
   timer.unref?.();
   return {
     update: input=>{state.update(input);return true;},
-    setVisible: async value=>{await savePreferences({notchPanel:Boolean(value)});state.visible(value);},
+    setVisible: async value=>{await savePreferences({notchPanel:Boolean(value)});if(windows)wasHot=inHotZone(screen.getCursorScreenPoint());state.visible(value);},
     preview:started=>state.preview(Boolean(started)),
     refresh:()=>render(state.get()),
     getState:state.get,

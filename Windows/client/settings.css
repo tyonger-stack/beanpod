@@ -28,6 +28,7 @@ button.primary { background:var(--accent); color:white; }
 .app-symbol { width:20px; height:20px; fill:currentColor; flex-shrink:0; }
 .settings-titlebar { flex:none; height:32px; display:flex; align-items:center; justify-content:center; position:relative; -webkit-app-region:drag; color:var(--ink); font-weight:600; background:var(--toolbar); }
 .settings-titlebar [data-window-controls] { position:absolute; left:9px; top:9px; -webkit-app-region:no-drag; }
+html[data-host=win32] .settings-titlebar { height:max(36px,env(titlebar-area-height,36px)); }
 .tabs { flex:none; height:56px; display:flex; justify-content:center; align-items:flex-start; gap:0; padding:0 18px 8px; background:var(--toolbar); }
 .tabs button { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; width:56px; height:48px; padding:4px 3px; border:1px solid transparent; background:transparent; color:var(--secondary); font-size:12px; border-radius:9px; }
 .tabs button svg { width:22px; height:22px; }
@@ -116,3 +117,5 @@ dialog select { display:block; width:100%; max-width:none; margin-bottom:12px; }
 #cloud-clear-key:before,#cloud-timestamps:before { content:none; }
 .dialog-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:18px; }
 @media(max-width:500px) { section[role=tabpanel] { padding-inline:18px; } .appearance-options { gap:6px; padding:10px; } .row { gap:8px; padding-inline:12px; } .tabs { padding-inline:0; } .row select { max-width:165px; } }
+
+#dictation-prompt { width: 100%; box-sizing: border-box; min-height: 220px; resize: vertical; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }

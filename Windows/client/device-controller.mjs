@@ -25,13 +25,13 @@ export function installDeviceController({ ipcMain, webContents, library, authori
     const revision = generation;
     deviceSession = new D3200Session(transport, {
       maxAudioBytes: 128 * 1024 * 1024,
-      onLiveChunk: chunk => { if (generation === revision && !dictation.active && getPreferences().liveEnabled) emit({ type: 'live-audio', bytes: new Uint8Array(chunk.ogg), start: chunk.start }); },
+      onLiveChunk: chunk => { if (generation === revision && !dictation.active && (getPreferences().liveEnabled || (getPreferences().liveTranscriptAssist && ['local', 'analysis'].includes(getPreferences().transcriptAssist)))) emit({ type: 'live-audio', bytes: new Uint8Array(chunk.ogg), start: chunk.start }); },
       onLiveError: error => emit({ type: 'live-error', message: error.message }),
       onRecordingState: recordingState => {
         if (generation === revision && connected && !dictation.active) {
           emit({ type: 'recording', recordingState });
           if (recordingState === 'idle') scheduleSync();
-          if (recordingState === 'recording' && getPreferences().liveEnabled) void deviceSession.startLive(deviceSession.activeFileID);
+          if (recordingState === 'recording' && (getPreferences().liveEnabled || (getPreferences().liveTranscriptAssist && ['local', 'analysis'].includes(getPreferences().transcriptAssist)))) void deviceSession.startLive(deviceSession.activeFileID);
           else void deviceSession.stopLive();
         }
       },
@@ -82,7 +82,7 @@ export function installDeviceController({ ipcMain, webContents, library, authori
   }
   handle('device:list', () => run(async (current, check) => {
     const result = await current.listFiles(); check();
-    if (getPreferences().liveEnabled && current.recordingState === 'recording') void current.startLive(result.activeFileID);
+    if ((getPreferences().liveEnabled || (getPreferences().liveTranscriptAssist && ['local', 'analysis'].includes(getPreferences().transcriptAssist))) && current.recordingState === 'recording') void current.startLive(result.activeFileID);
     return withDownloadState(result, check);
   }));
   for (const [channel, method] of [

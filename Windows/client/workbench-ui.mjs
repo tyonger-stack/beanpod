@@ -13,10 +13,6 @@ const el = (tag, text) => {
   if (text != null) node.textContent = text;
   return node;
 };
-const style = el("link");
-style.rel = "stylesheet";
-style.href = "workbench.css";
-document.head.append(style);
 function button(label, fn, id) {
   const b = el("button", label);
   b.type = "button";
@@ -175,7 +171,7 @@ let searchSerial = 0;
 async function search() {
   const serial = ++searchSerial;
   const hits = await invoke("find", kSearch.value, queryOptions());
-  if (serial !== searchSerial) return;
+  if (serial !== searchSerial || knowledge.hidden) return;
   results.replaceChildren(...hits.map(resultLink));
   if (!hits.length) results.append(el("p", "没有找到匹配的资料。"));
 }
@@ -236,8 +232,8 @@ const kNav = navButton(
       .querySelectorAll(".sidebar-nav .nav-selected")
       .forEach((x) => x.classList.remove("nav-selected"));
     kNav.classList.add("nav-selected");
-    await search();
     kSearch.focus();
+    ui.action(search);
   },
   "show-knowledge",
 );
@@ -837,6 +833,7 @@ void readInbox().catch(e=>ui.status(e.message));
 Promise.all([invoke("prefs"), api.list()])
   .then(([options, items]) => {
     if (
+      api.platform !== "win32" &&
       !options.welcome &&
       !items.length &&
       !document.querySelector("dialog[open]")

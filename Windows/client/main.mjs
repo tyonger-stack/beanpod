@@ -4,6 +4,7 @@ import {installNotchPanel} from '../workbench/notch-panel.mjs';
 import {installPlaybackIPC} from '../workbench/playback.mjs';
 import {installXiaomiHIDChooser} from '../bridge/xiaomi-hid.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { mkdtemp, mkdir, readFile, rename, rm, writeFile, stat } from 'node:fs/promises';
 import os from 'node:os';
@@ -20,20 +21,27 @@ import { RecordingTrash } from '../trash/index.mjs';
 import { ProjectOrganizer } from '../organize/index.mjs';
 import { registerWorkbench } from '../workbench/main.mjs';
 import { registerDesktop } from '../workbench/desktop.mjs';
-import { chatJSON } from '../workbench/knowledge.mjs';
+import { assistLiveCaption } from '../workbench/live-transcript-assist.mjs';
+import { assistASR, transcriptForAnalysis } from '../workbench/transcript-assist.mjs';
+import { polishDictation } from '../workbench/dictation-prompt.mjs';
+import { chatJSON, chatText } from '../workbench/knowledge.mjs';
 import {registerRuntimeSettings} from '../local/runtime-settings.mjs';
 
 import { runMultimodal } from '../local/multimodal.mjs';
 import { listSystemRecognizers, runSystemSpeech } from '../local/system-speech.mjs';
 import { selectModel, executeWithFallback } from '../cloud/router.mjs';
-import { downloadModel, downloadableModels } from '../local/download.mjs';
+import { downloadModel, platformModels } from '../local/download.mjs';
+import { prepareModelConfig } from '../local/asr-install.mjs';
+import { stopAsrServer } from '../local/asr-server.mjs';
+import { calibrateAsrTier, recordAsrCalibration } from '../local/asr-calibration.mjs';
+const downloadableModels = platformModels();
 import { runLlama, runFunASR, stopLocalCLIs } from '../local/cli.mjs';
 import { runWhisper } from '../local/whisper.mjs';
 import { ModelSettings, modelPresets, publicModels, automationDefaults, validatePreferences, correctTranscript } from '../cloud/settings.mjs';
 
 if (process.env.BEANPOD_USER_DATA_DIR) {
   const directory = path.resolve(process.env.BEANPOD_USER_DATA_DIR);
-  await mkdir(directory, { recursive: true });
+  mkdirSync(directory, { recursive: true });
   app.setPath('userData', directory);
 }
 
@@ -44,11 +52,16 @@ const pageURL = 'beanpod://app/index.html';
 const settingsURL = 'beanpod://app/settings.html';
 const sourceLabels = {auto:'麦克风',microphone:'麦克风',system:'电脑里的声音',both:'麦克风 + 电脑声音',device:'密盒'};
 let currentSource = 'auto';
+function windowsCaption() {
+  return {height:36, color:'#00000000', symbolColor:nativeTheme.shouldUseDarkColors ? '#f4f2ef' : '#3d3732'};
+}
 function desktopFrame(settings) {
   if (process.platform === 'darwin') return {titleBarStyle:'hiddenInset',trafficLightPosition:settings?{x:9,y:9}:{x:18,y:19}};
+  if (process.platform === 'win32') return {titleBarStyle:'hidden', titleBarOverlay:windowsCaption()};
   return {frame:false};
 }
-const assets = new Map(['index.html', 'renderer.js', 'style.css', 'audio-capture.mjs', 'recording.mjs', 'keep-card.mjs', 'stage.mjs', 'stage.css', 'settings.html', 'settings.mjs', 'settings.css'].map(name => [`/${name}`, path.join(here, name)]));
+const assets = new Map(['index.html', 'renderer.js', 'style.css', 'audio-capture.mjs', 'recording.mjs', 'live-transcript-assist.mjs', 'keep-card.mjs', 'stage.mjs', 'stage.css', 'settings.html', 'settings.mjs', 'settings.css'].map(name => [`/${name}`, path.join(here, name)]));
+for (const name of ['startup.mjs', 'recording-toolbar.mjs', 'dashboard-stats.mjs', 'dashboard-stats.css']) assets.set('/' + name, path.join(here, name));
 assets.set('/bridge/renderer.mjs', path.join(here, '../bridge/renderer.mjs'));
 assets.set('/wifi-controls.mjs', path.join(here, 'wifi-controls.mjs'));
 assets.set('/xiaomi-controls.mjs', path.join(here, 'xiaomi-controls.mjs'));
@@ -61,7 +74,7 @@ assets.set('/getseed.mjs', path.join(here, 'getseed.mjs'));
 assets.set('/getseed/protocol.mjs', path.join(here, '../getseed/protocol.mjs'));
 assets.set('/getseed/session.mjs', path.join(here, '../getseed/session.mjs'));
 assets.set('/symbols.mjs', path.join(here, 'symbols.mjs'));
-for (const name of ['library-view.mjs', 'workbench-ui.mjs', 'workbench-settings.mjs', 'workbench.css', 'integration-ui.mjs', 'dictation-ui.mjs', 'parity-dashboard.mjs', 'parity-dashboard.css','model-runtime-ui.mjs','model-runtime.css','dictation-history.mjs']) assets.set('/' + name, path.join(here,name));
+for (const name of ['library-view.mjs', 'workbench-ui.mjs', 'workbench-settings.mjs', 'workbench.css', 'integration-ui.mjs', 'dictation-ui.mjs', 'parity-dashboard.mjs', 'parity-dashboard.css','model-runtime-ui.mjs','model-runtime.css','dictation-history.mjs','dictation-prompt-default.mjs']) assets.set('/' + name, path.join(here,name));
 assets.set('/assets/MiBox.png', path.join(here, 'assets/MiBox.png'));
 assets.set('/app-menu.mjs',path.join(here,'app-menu.mjs'));
 for (const name of ['window-chrome.mjs','window-chrome.css','native-shell.mjs','native-shell.css','dictation.css','library-native.css']) assets.set('/'+name,path.join(here,name));
@@ -70,6 +83,18 @@ assets.set('/device-file-identity.mjs',path.join(here,'device-file-identity.mjs'
 assets.set('/link/index.mjs',path.join(here,'../link/index.mjs'));
 protocol.registerSchemesAsPrivileged([{ scheme: 'beanpod', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 let window;
+let workbenchState = 'loading';
+const pendingWorkbenchCommands = [];
+function openWorkbench(command) {
+  if (quitting || !window || window.isDestroyed()) return;
+  if (command) pendingWorkbenchCommands.push(command);
+  if (workbenchState === 'loading') return;
+  window.show();
+  window.focus();
+  if (workbenchState === 'ready') {
+    for (const event of pendingWorkbenchCommands.splice(0)) window.webContents.send('workbench:shortcut', event);
+  }
+}
 let notch;
 let initialNotchSnapshot;
 let quitting=false;
@@ -86,14 +111,26 @@ for (const method of ['showOpenDialog', 'showSaveDialog', 'showMessageBox']) {
 const uiText = text => translateUI(text, preferences.language, app.getLocale());
 let modelSettings;
 let liveRequest;
+let liveAssistRequest;
+let dictationCorrection;
 let modelDownload;
+let modelDownloadState = { id: null, phase: 'idle', received: 0, total: 0, error: '' };
+function reportModelDownload(patch) {
+  modelDownloadState = { ...modelDownloadState, ...patch };
+  if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.webContents.send('models:downloadProgress', modelDownloadState);
+}
 function runtimePreference(config) {
-  return {...config,runtimeMode:preferences.llamaAcceleration || 'auto',runtimeResources:path.dirname(runtimeRoot),...(config.fallback?{fallback:runtimePreference(config.fallback)}:{})};
+  return {...config,draftEnabled:preferences.qwenDraftEnabled !== false,runtimeMode:preferences.llamaAcceleration || 'auto',runtimeResources:path.dirname(runtimeRoot),...(config.fallback?{fallback:runtimePreference(config.fallback)}:{})};
 }
 function getAnalysisConfig() {
   if (modelSettings?.models.analysis || ['gateway','cloud','local','cloudFirst'].includes(preferences.analysisMode)) return runtimePreference(selectModel(modelSettings.models, 'analysis', preferences.analysisMode));
   if (cloudConfig?.analysisModel) return { ...cloudConfig, model: cloudConfig.analysisModel };
   throw new Error('请先设置整理模型');
+}
+function transcriptAssistOptions(signal, timeoutMs = 25000) {
+  return { mode: preferences.transcriptAssist, signal, timeoutMs, chat: chatJSON, vocabulary: preferences.corrections,
+    config: () => preferences.transcriptAssist === 'local'
+      ? runtimePreference(selectModel(modelSettings.models, 'analysis', 'local')) : getAnalysisConfig() };
 }
 async function transcribeWithModel(file, config, options = {}) {
   const response = await executeWithFallback(config, options.signal, async (model, signal) => {
@@ -110,7 +147,7 @@ function getASRConfig(mode=preferences.asrMode) {
 }
 let preferenceWrite = Promise.resolve();
 function refreshAppMenu() {
-  installAppMenu({Menu,app,mainWindow:()=>window,preferences:()=>preferences,notch:()=>notch});
+  installAppMenu({Menu,app,openWorkbench,preferences:()=>preferences,notch:()=>notch});
 }
 function savePreferences(patch) {
   validatePreferences(patch);
@@ -184,7 +221,7 @@ async function registerIPC() {
     return fn(...args);
   });
   await registerWorkbench({handle,settingsHandle,library,app,dialog,mainWindow:()=>window,analysisConfig:()=>getAnalysisConfig(),preferences:()=>preferences});
-  registerRuntimeSettings({handle:settingsHandle,models:()=>modelSettings,preferences:()=>preferences,modelDirectory:path.join(app.getPath('userData'),'models'),runtimeRoot,findRuntime:availableRuntime,fetchImpl:(url,opts)=>net.fetch(url,opts)});
+  registerRuntimeSettings({handle:settingsHandle,models:()=>modelSettings,preferences:()=>preferences,modelDirectory:path.join(app.getPath('userData'),'models'),runtimeRoot,findRuntime:availableRuntime,fetchImpl:(url,opts)=>net.fetch(url,opts),installCatalogModel});
   let hud,hudLoading,hudTimer,hudRevision=0;
   const hideHUD=()=>{hudRevision++;clearTimeout(hudTimer);hud?.hide();};
   app.once('before-quit',()=>{hideHUD();hud?.destroy();});
@@ -192,7 +229,7 @@ async function registerIPC() {
     const revision=++hudRevision;
     clearTimeout(hudTimer);
     if(!window || window.isDestroyed() || window.isFocused() || phase==='hide'){hideHUD();return;}
-    if(!['recording','processing','done','error'].includes(phase))return;
+    if(!['recording','partial','processing','done','error'].includes(phase))return;
     textValue(message,4000);
     if(!hud || hud.isDestroyed()){
       const {workArea:r}=screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
@@ -201,7 +238,7 @@ async function registerIPC() {
       hud.on('closed',()=>{hud=undefined;});hudLoading=hud.loadFile(path.join(here,'dictation-hud.html'));
     }
     await hudLoading;if(revision!==hudRevision || !hud || hud.isDestroyed())return;
-    hud.webContents.send('dictation:message',{phase,message:uiText(message).slice(0,200)});hud.showInactive();
+    hud.webContents.send('dictation:message',{phase,message:phase==='partial'?message.slice(-160):uiText(message).slice(0,200)});hud.showInactive();
     if(phase==='done'||phase==='error')hudTimer=setTimeout(hideHUD,3500);
   });
   handle('settings:open', pane => {
@@ -212,7 +249,7 @@ async function registerIPC() {
     if (!fromWindow(event, settingsWindow, settingsURL)) throw new Error('Untrusted sender');
     const { baseURL = '', transcriptionModel = '', analysisModel = '', timeoutSeconds = 120 } = cloudConfig || {};
     const mcpCommand = app.isPackaged ? `"${path.join(path.dirname(app.getPath('exe')), 'beanpod.cmd')}" --library "${library.rootDir}" mcp` : null;
-    return { ...preferences, captureSourceLabel:sourceLabels[currentSource],dictationAccessibility:process.platform==='darwin'?systemPreferences.isTrustedAccessibilityClient(false):null, models: publicModels(modelSettings.models), modelPresets, downloadableModels: downloadableModels.map(({ id, name, files }) => ({ id, name, bytes: files.reduce((sum, file) => sum + file.bytes, 0) })), modelDownloadActive: Boolean(modelDownload), mcpCommand, cloud: { baseURL, transcriptionModel, analysisModel, timeoutSeconds, configured: Boolean(cloudConfig) } };
+    return { ...preferences, captureSourceLabel:sourceLabels[currentSource],dictationAccessibility:process.platform==='darwin'?systemPreferences.isTrustedAccessibilityClient(false):null, models: publicModels(modelSettings.models), modelPresets, downloadableModels: downloadableModels.map(({ id, name, files }) => ({ id, name, bytes: files.reduce((sum, file) => sum + file.bytes, 0) })), modelDownloadActive: Boolean(modelDownload), modelDownloadState: { ...modelDownloadState }, mcpCommand, cloud: { baseURL, transcriptionModel, analysisModel, timeoutSeconds, configured: Boolean(cloudConfig) } };
   });
   ipcMain.handle('settings:update', (event, patch) => {
     if (!fromWindow(event, settingsWindow, settingsURL)) throw new Error('Untrusted sender');
@@ -224,7 +261,11 @@ async function registerIPC() {
   });
   handle('settings:automation', () => {
     let analysisConfigured=false;try { analysisConfigured=Boolean(getAnalysisConfig()); } catch {}
-    return {...preferences,analysisConfigured};
+    let cloudASRConfigured = false;
+    try { cloudASRConfigured = Boolean(getASRConfig('cloud')); } catch {}
+    let localQwen = false;
+    try { localQwen = getASRConfig().provider === 'qwen-asr'; } catch {}
+    return {...preferences,analysisConfigured,cloudASRConfigured,localQwen};
   });
   ipcMain.handle('models:systemList', event => {
     if (!fromWindow(event, settingsWindow, settingsURL)) throw new Error('Untrusted sender');
@@ -263,29 +304,66 @@ async function registerIPC() {
     if (!config) throw new Error('安装包中未找到 Whisper 程序和 ggml-base.bin，请使用完整离线安装包或手动选择。');
     await modelSettings.save('asr', config); return true;
   });
-  ipcMain.handle('models:download', async (event, id) => {
-    if (!fromWindow(event, settingsWindow, settingsURL)) throw new Error('Untrusted sender');
+  async function installCatalogModel(id) {
     const model = downloadableModels.find(model => model.id === id); if (!model) throw new Error('未知模型');
     if (modelDownload) throw new Error('已有模型正在下载');
-    let executable = await availableRuntime(model.runtime);
-    if (!executable) {
-      const selected = await dialog.showOpenDialog(settingsWindow, { title: `选择 ${model.runtime} 推理程序`, properties: ['openFile'] });
-      if (selected.canceled) return false; executable = selected.filePaths[0];
-    }
-    if (modelDownload) throw new Error('已有模型正在下载');
     const controller = new AbortController(); modelDownload = controller;
+    const candidates = model.tier === '1.7B'
+      ? [model, downloadableModels.find(entry => entry.id === 'qwen3-asr-dflash-0.6B')]
+      : [model];
+    let downgradeReason = '';
+    let highAttempt = null;
     try {
-      const paths = {}, total = model.files.reduce((sum, file) => sum + file.bytes, 0); let completed = 0;
-      for (const file of model.files) {
-        paths[file.role] = await downloadModel(file, path.join(app.getPath('userData'), 'models', model.storageID || model.id), { signal: controller.signal, fetchImpl: (url, options) => net.fetch(url, options), progress: value => { if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.webContents.send('models:downloadProgress', { received: completed + value.received, total }); } });
-        completed += file.bytes;
+      for (const candidate of candidates) {
+        const total = candidate.files.reduce((sum, file) => sum + file.bytes, 0);
+        reportModelDownload({ id: candidate.id, phase: 'preparing', received: 0, total, error: '', message: downgradeReason });
+        let executable = await availableRuntime(candidate.runtime);
+        if (!executable) {
+          const selected = await dialog.showOpenDialog(settingsWindow, { title: `选择 ${candidate.runtime} 推理程序`, properties: ['openFile'] });
+          if (selected.canceled) { reportModelDownload({ phase: 'cancelled' }); return false; }
+          executable = selected.filePaths[0];
+        }
+        controller.signal.throwIfAborted();
+        const paths = {}; let completed = 0;
+        reportModelDownload({ phase: 'downloading' });
+        for (const file of candidate.files) {
+          paths[file.role] = await downloadModel(file, path.join(app.getPath('userData'), 'models', candidate.storageID || candidate.id), {
+            signal: controller.signal, fetchImpl: (url, options) => net.fetch(url, options),
+            progress: value => reportModelDownload({ received: completed + value.received, phase: controller.signal.aborted ? 'cancelling' : completed + value.received >= total ? 'verifying' : 'downloading' })
+          });
+          completed += file.bytes;
+        }
+        controller.signal.throwIfAborted();
+        reportModelDownload({ phase: 'verifying', received: total });
+        const config = await prepareModelConfig(candidate, paths, executable, availableRuntime, controller.signal);
+        const calibration = candidate.tier ? await calibrateAsrTier(runtimePreference(config), {
+          signal: controller.signal, onProgress: reportModelDownload,
+        }) : null;
+        if (candidate.tier === '1.7B' && calibration.tier === '0.6B') {
+          downgradeReason = calibration.reason;
+          highAttempt = calibration;
+          continue;
+        }
+        controller.signal.throwIfAborted();
+        reportModelDownload({ phase: 'activating' });
+        await modelSettings.save(candidate.provider === 'llama' ? 'analysis' : 'asr', config);
+        if (candidate.provider !== 'llama') recordAsrCalibration(calibration ? {
+          ...calibration, highAttempt, reason: [downgradeReason, calibration.reason].filter(Boolean).join('。'),
+        } : null);
+        reportModelDownload({ phase: 'complete', message: calibration ? [downgradeReason, calibration.reason].filter(Boolean).join('。') : '' });
+        return true;
       }
-      await modelSettings.save(model.provider === 'llama' ? 'analysis' : 'asr', { provider: model.provider, family: model.family, executable, ...paths }); return true;
+    } catch (error) {
+      reportModelDownload({ phase: controller.signal.aborted ? 'cancelled' : 'failed', error: controller.signal.aborted ? '' : error.message });
+      throw error;
     } finally { modelDownload = null; }
-  });
+  }
+  settingsHandle('models:download', installCatalogModel);
   ipcMain.handle('models:cancelDownload', event => {
     if (!fromWindow(event, settingsWindow, settingsURL)) throw new Error('Untrusted sender');
-    modelDownload?.abort(); return true;
+    const { id, phase } = modelDownloadState;
+    if (modelDownload && (['preparing','downloading','calibrating'].includes(phase) || (phase === 'verifying' && id?.startsWith('qwen3-asr-dflash-')))) { reportModelDownload({ phase: 'cancelling' }); modelDownload.abort(); }
+    return true;
   });
   ipcMain.handle('models:save', (event, kind, config) => {
     if (!fromWindow(event, settingsWindow, settingsURL)) throw new Error('Untrusted sender');
@@ -300,10 +378,26 @@ async function registerIPC() {
     if (['whisper', 'paraformer', 'funasr-nano', 'system', 'qwen-asr', 'gemma-asr'].includes(config.provider)) return '已选择本机程序和模型。请录制一段声音验证实际转写。';
     return testModel(config, { kind:kind.startsWith('asr')?'asr':'analysis', signal: AbortSignal.timeout(config.timeoutSeconds * 1000) });
   });
-  handle('cloud:liveTranscribe', async bytes => {
+  handle('cloud:liveAssist', async payload => {
+    if (!preferences.liveTranscriptAssist) throw new Error('Live correction is disabled');
+    if (typeof payload?.sessionId !== 'string' || payload.sessionId.length > 80) throw new Error('Invalid caption session');
+    liveAssistRequest?.controller.abort();
+    const request = { sessionId: payload.sessionId, controller: new AbortController() };
+    liveAssistRequest = request;
+    try { return await assistLiveCaption(payload, transcriptAssistOptions(request.controller.signal, 12000)); }
+    finally { if (liveAssistRequest === request) liveAssistRequest = null; }
+  });
+  handle('cloud:cancelLiveAssist', sessionId => {
+    if (liveAssistRequest?.sessionId === sessionId) liveAssistRequest.controller.abort();
+  });
+  handle('cloud:liveTranscribe', async (bytes, preview = false) => {
     if (!(bytes instanceof Uint8Array) || bytes.byteLength < 44 || bytes.byteLength > 8 * 1024 * 1024 || Buffer.from(bytes.subarray(0, 4)).toString() !== 'RIFF' || Buffer.from(bytes.subarray(8, 12)).toString() !== 'WAVE') throw new Error('Invalid WAV audio');
     if (liveRequest) throw new Error('正在转写上一段声音');
     const config = getASRConfig();
+    if (preview) {
+      if (config.provider !== 'qwen-asr' || !preferences.dictationRealtime) throw new Error('本机实时听写已关闭');
+      delete config.fallback;
+    }
     liveRequest = true;
     let dir;
     try {
@@ -345,7 +439,11 @@ async function registerIPC() {
       let material;
       if (kind === 'transcribe') {
         const result = await transcribeWithModel(await library.audioPath(id), config, { signal: controller.signal, detailed: true });
-        patch = { transcript: correctTranscript(result.transcript, preferences.corrections), segments: result.segments.map(segment => ({ ...segment, text: correctTranscript(segment.text, preferences.corrections) })), transcribedBy: result.modelUsed || config.model };
+        clearTimeout(timer);
+        const corrected = preferences.transcriptAssist && preferences.transcriptAssist !== 'off'
+          ? await assistASR(result, transcriptAssistOptions(controller.signal))
+          : { ...result, transcript: correctTranscript(result.transcript, preferences.corrections), segments: result.segments.map(segment => ({ ...segment, text: correctTranscript(segment.text, preferences.corrections) })) };
+        patch = { transcript: corrected.transcript, segments: corrected.segments, transcribedBy: result.modelUsed || config.model };
       } else if (kind === 'rewrite') {
         material = buildRewriteMaterial({ ...item, title: item.title || '未命名' });
         const { mode, extra } = options;
@@ -365,7 +463,7 @@ async function registerIPC() {
         const text = generated.value;
         patch = { rewrite: { id: randomUUID(), name: REWRITE_MODES.find(mode => mode.id === options.mode).name, text, date: (Date.now() - Date.UTC(2001, 0, 1)) / 1000 } };
       } else {
-        const result = await analyzeTranscript(item.transcript, config, { signal: controller.signal, noteLanguage: preferences.noteLanguage, profession: preferences.profession, scene: preferences.scene });
+        const result = await analyzeTranscript(transcriptForAnalysis(item, preferences.transcriptAssist), config, { signal: controller.signal, noteLanguage: preferences.noteLanguage, profession: preferences.profession, scene: preferences.scene });
         patch = { summary: result.summary, sections: result.sections, todos: result.todos.map(text => ({ id: randomUUID(), text, done: false })), tags: result.tags, people: result.people, analyzedBy: result.modelUsed || config.model };
         if (!item.titleEdited) patch.title = result.title;
       }
@@ -474,11 +572,14 @@ async function registerIPC() {
     record.origin=record.textOnly?'文字笔记':'语音输入转录音';return record;
   }));
   handle('workbench:polishDictation',async raw=>{
-    if(!preferences.dictationPolish) return raw;
     textValue(raw,200000);
-    const reply=await chatJSON(getAnalysisConfig(),'只删除口语中的填充词和无意义重复，保留原意、数字、人名和语言，禁止增加事实。返回 {"text":"整理后的原话"}。',{text:raw});
-    if(typeof reply?.text!=='string' || !reply.text.trim())throw new Error('未能理顺口语。');
-    return reply.text.trim();
+    if (!['local', 'analysis'].includes(preferences.transcriptAssist) && !preferences.dictationPolish) return raw;
+    dictationCorrection?.abort();
+    const controller = new AbortController();
+    dictationCorrection = controller;
+    try {
+      return await polishDictation(raw, { ...transcriptAssistOptions(controller.signal, 12000), prompt: preferences.dictationPrompt, chat: chatText });
+    } finally { if (dictationCorrection === controller) dictationCorrection = undefined; }
   });
   handle('library:toggleStar', async id => {
     id = idValue(id);
@@ -553,7 +654,9 @@ async function openSettings(pane) {
     const width = Math.min(640, workArea.width);
     const height = Math.min(948,workArea.height);
     const child = new BrowserWindow({
-      ...windowBrand, ...desktopFrame(true), title: uiText('设置'), width, height, resizable: false, minimizable:false, maximizable: false, fullscreenable: false, show: false,
+      ...windowBrand, ...desktopFrame(true), title: uiText('设置'), width, height,
+      resizable: process.platform === 'win32', minimizable: process.platform === 'win32', maximizable: process.platform === 'win32',
+      minWidth: width, minHeight: Math.min(480, height), fullscreenable: false, show: false,
       x: Math.round(workArea.x + (workArea.width - width) / 2), y: Math.round(workArea.y + (workArea.height - height) / 2),
       webPreferences: { preload: path.join(here, 'settings-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false }
     });
@@ -574,7 +677,14 @@ async function openSettings(pane) {
 }
 
 function createWindow() {
-  window = new BrowserWindow({ ...windowBrand, width: 1180, height: 760, minWidth: Math.min(980,screen.getPrimaryDisplay().workAreaSize.width), minHeight: Math.min(600,screen.getPrimaryDisplay().workAreaSize.height), ...desktopFrame(false), title: uiText('密盒助手'), backgroundColor: '#f5f5f7', webPreferences: { preload: path.join(here, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true,backgroundThrottling:false } });
+  workbenchState = 'loading';
+  window = new BrowserWindow({ ...windowBrand, show: false, width: 1180, height: 760, minWidth: Math.min(980,screen.getPrimaryDisplay().workAreaSize.width), minHeight: Math.min(600,screen.getPrimaryDisplay().workAreaSize.height), ...desktopFrame(false), title: uiText('密盒助手'), backgroundColor: '#f5f5f7', webPreferences: { preload: path.join(here, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true,backgroundThrottling:false } });
+  const main = window;
+  main.webContents.ipc.on('window:present-workbench', (event, ready) => {
+    if (!fromWindow(event, main, pageURL) || quitting || typeof ready !== 'boolean') return;
+    workbenchState = ready ? 'ready' : 'error';
+    openWorkbench();
+  });
   const disposeDevice = installDeviceController({ ipcMain, webContents: window.webContents, library, authorize: trusted, getPreferences: () => preferences, dictationStateFile: path.join(app.getPath('userData'), 'device-dictation.json') });
   if (process.platform === 'win32') window.setAutoHideMenuBar(true);
   window.webContents.on('before-input-event', (_event, input) => {
@@ -583,14 +693,23 @@ function createWindow() {
   window.on('closed', disposeDevice);
   window.on('close',event=>{if(!quitting){event.preventDefault();window.hide();}});
   const endSession = () => {
+    dictationCorrection?.abort();
     resultGeneration++; captureGeneration++; captureIntent = 0; cloudConfig = undefined; cloudRequest?.abort(); pendingResult = null;
     settingsWindow?.destroy();
   };
   window.on('closed', endSession);
-  window.webContents.on('did-start-navigation', (_event, _url, inPlace, isMainFrame) => { if (isMainFrame && !inPlace) endSession(); });
+  window.webContents.on('did-start-navigation', (_event, _url, inPlace, isMainFrame) => {
+    if (!isMainFrame || inPlace) return;
+    workbenchState = 'loading';
+    endSession();
+  });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event, url) => { if (url !== pageURL) event.preventDefault(); });
-  window.loadURL(pageURL);
+  main.loadURL(pageURL).catch(error => {
+    if (main.isDestroyed() || quitting) return;
+    nativeDialog.showErrorBox(uiText('工作台加载失败'), error.message);
+    app.quit();
+  });
 }
 
 const runtimeRoot = app.isPackaged ? path.join(process.resourcesPath,'local-tools') : path.join(here,'../local-tools');
@@ -613,6 +732,7 @@ async function bundledWhisper() {
 }
 app.on('before-quit', () => {quitting=true;stopLocalCLIs();});
 app.on('before-quit', () => modelDownload?.abort());
+app.on('before-quit', stopAsrServer);
 app.whenReady().then(async () => {
 if (process.platform === 'darwin') app.dock?.setIcon(path.join(here, 'assets', 'AppIcon.png'));
 try {
@@ -633,6 +753,13 @@ if (process.platform === 'win32') {
 }
 if (!modelSettings.models.asr) { const bundled = await bundledWhisper(); if (bundled) await modelSettings.save('asr', bundled); }
 nativeTheme.themeSource = preferences.appearance;
+if (process.platform === 'win32') {
+  nativeTheme.on('updated', () => {
+    for (const win of [window, settingsWindow]) {
+      if (win && !win.isDestroyed()) win.setTitleBarOverlay(windowsCaption());
+    }
+  });
+}
 library = new RecordingLibrary(process.env.BEANPOD_LIBRARY_DIR || path.join(app.getPath('userData'), 'library'));
 organizer = new ProjectOrganizer(library.rootDir);
 trash = new RecordingTrash(library);
@@ -671,7 +798,7 @@ session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) =
 });
 await registerIPC();
 createWindow();
-window.webContents.once('did-finish-load',()=>{
+window.once('show',()=>{
   if(quitting)return;
   notch=installNotchPanel({BrowserWindow,screen,ipcMain,app,mainWindow:()=>window,preferences:()=>preferences,savePreferences,pageURL:'beanpod://app/notch.html',preloadPath:path.join(here,'notch-preload.cjs')});
   if(initialNotchSnapshot){notch.update(initialNotchSnapshot);initialNotchSnapshot=undefined;}
@@ -683,13 +810,13 @@ const desktopHandle=(channel,fn)=>{
   handle(channel,fn);
   if(channel==='workbench:dictation')ipcMain.handle('settings:dictation',async(event,action)=>{
     if(!fromWindow(event,settingsWindow,settingsURL)||!['trial','status'].includes(action))throw new Error('无效的语音输入操作。');
-    if(action==='trial' && window && !window.isDestroyed()){window.show();window.focus();}
+    if(action==='trial') openWorkbench();
     return fn(action);
   });
 };
-const disposeDesktop=await registerDesktop({handle:desktopHandle,library,app,preferences:()=>preferences,mainWindow:()=>window,notch:()=>notch});
+const disposeDesktop=await registerDesktop({handle:desktopHandle,library,app,preferences:()=>preferences,mainWindow:()=>window,openWorkbench,notch:()=>notch,cancelDictationCorrection:()=>dictationCorrection?.abort()});
 app.once('before-quit',disposeDesktop);
-app.on('activate', () => { if(!window || window.isDestroyed())createWindow();else {window.show();window.focus();} });
+app.on('activate', () => { if(!window || window.isDestroyed())createWindow();else openWorkbench(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 
 }).catch(error => { console.error(error); app.exit(1); });

@@ -23,7 +23,31 @@ try{
   const geom=await page.evaluate(()=>Object.fromEntries(['.sidebar','.brand','#record','.utility-bar','.overview-hero','.overview-columns','.native-link-card'].map(s=>[s,document.querySelector(s).getBoundingClientRect().toJSON()])));
   assert.equal(geom['.sidebar'].width,220);assert.equal(geom['.utility-bar'].height,52);
   assert.ok(geom['.overview-columns'].top<geom['.native-link-card'].top);
-  await page.click('#sidebar-collapse');await page.click('.sidebar-reopen');await page.locator('#record').waitFor();
+  const search = page.locator('#sidebar-knowledge-search');
+  const isWindows = await page.evaluate(() => window.beanpod.platform === 'win32');
+  if (isWindows) {
+    const bounds = await search.boundingBox();
+    const caption = await page.evaluate(() => {
+      const overlay = navigator.windowControlsOverlay;
+      return { visible: overlay.visible, area: overlay.getTitlebarAreaRect().toJSON(), width: innerWidth };
+    });
+    assert.ok(caption.visible && caption.area.width < caption.width);
+    assert.ok(bounds && bounds.x + bounds.width <= caption.area.right && bounds.y + bounds.height <= caption.area.bottom);
+    await search.click();
+    await page.waitForFunction(() => document.activeElement.id === 'knowledge-search');
+    await page.click('#show-overview');
+  }
+  await page.click('#sidebar-collapse');
+  if (isWindows) {
+    const reopen = page.locator('.sidebar-reopen');
+    await reopen.focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await search.evaluate(node => node === document.activeElement), true);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.activeElement.id === 'knowledge-search');
+    assert.equal(await page.locator('.sidebar').isVisible(), false);
+  }
+  await page.click('.sidebar-reopen');await page.locator('#record').waitFor();
   await page.click('#show-device');await page.locator('#native-device-page:not([hidden])').waitFor();await page.locator('#device-connect').waitFor();await snapshot('device');
   await page.click('#show-library');await page.locator('.workspace:visible').waitFor();assert.equal(await page.locator('#native-device-page').isVisible(),false);await snapshot('library');
   await page.click('#show-knowledge');await page.locator('#knowledge-page:visible').waitFor();await snapshot('knowledge');

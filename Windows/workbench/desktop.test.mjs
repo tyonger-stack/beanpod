@@ -40,3 +40,6 @@ test('desktop capture gesture is scoped to a live main-frame token and is one-us
  const {dispatchDictationGesture}=await import('./desktop.mjs');const token='00000000-0000-0000-0000-000000000001',calls=[],active={token};const contents={mainFrame:{url:'beanpod://app/index.html'},executeJavaScript:async(...args)=>calls.push(args)};
  await assert.rejects(dispatchDictationGesture(contents,'forged',active),/失效/);await dispatchDictationGesture(contents,token,active);assert.equal(calls.length,1);assert.equal(calls[0][1],true);assert.match(calls[0][0],/beanpod-dictation-gesture/);await assert.rejects(dispatchDictationGesture(contents,token,active),/失效/);await assert.rejects(dispatchDictationGesture({...contents,mainFrame:{url:'https://example.com'}},token,{token}),/失效/);
 });
+test('empty cleaned dictation neither copies nor pastes',async()=>{
+ for(const autoPaste of [true,false]){const h=setup();const token=await h.session.begin();const result=await h.session.finish(token,'',autoPaste);assert.equal(result.pasted,false);assert.equal(result.copied,false);assert.equal(h.clipboard.readText(),'original');assert.equal(h.pasted(),0);}
+});

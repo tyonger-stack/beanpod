@@ -1,6 +1,6 @@
 import { symbol } from './symbols.mjs';
 
-export function installModelRuntimeUI({ api, getSettings, reload }) {
+export function installModelRuntimeUI({ api, getSettings, reload, getModelDownload, startModelDownload, cancelModelDownload }) {
   const $ = id => document.getElementById(id);
   const localized = new Map();
   const accessibleNames = new Map();
@@ -110,24 +110,44 @@ export function installModelRuntimeUI({ api, getSettings, reload }) {
   const localASR = node('div'); localASR.id = 'local-asr-options';
   const modelSegments = segments(providerChoices, value => { candidate = value; render(getSettings()); }, 'local-asr-models');
   row(localASR, '本机转写\n模型', 'Local ASR\nmodel', modelSegments);
+  const windowsDraft = api.platform === 'win32';
+  const draftToggle = node('input'); draftToggle.type = 'checkbox'; draftToggle.id = 'qwen-draft-enabled';
+  const draftRow = row(localASR, 'DFlash 草稿模型加速', 'DFlash speculative decoding', draftToggle);
+  draftToggle.setAttribute('aria-label', text('DFlash 草稿模型加速', 'DFlash speculative decoding'));
+  accessibleNames.set(draftToggle, ['DFlash 草稿模型加速', 'DFlash speculative decoding']);
+  draftToggle.onchange = async () => {
+    try { await save({ qwenDraftEnabled: draftToggle.checked }); }
+    catch (error) { $('settings-status').textContent = error.message; render(getSettings()); }
+  };
+  const draftInfo = node('p'); draftInfo.id = 'qwen-draft-profile'; localASR.append(draftInfo);
+  function downloadID(provider) {
+    if (provider === 'qwen-asr' && windowsDraft && getSettings().qwenDraftEnabled !== false) return runtime?.draftProfile?.id;
+    return downloads[provider];
+  }
   const localStatus = node('p'); localStatus.id = 'local-asr-model-status'; localStatus.setAttribute('role', 'status');
   const actions = node('div', undefined, undefined, 'runtime-inline');
   const activate = button('使用已下载模型', 'Use downloaded model', async () => {
-    if (candidate === 'whisper') await api.useBundledModel(); else await api.selectDownloadedModel(downloads[candidate]);
+    if (candidate === 'whisper') await api.useBundledModel(); else await api.selectDownloadedModel(downloadID(candidate));
     await save({ asrMode: 'local' }); await inspect(true);
   }, 'local-asr-activate');
   const choose = button('选择模型文件…', 'Choose model files…', () => document.querySelector(`[data-local-provider="${candidate}"]`).click(), 'local-asr-choose');
-  const download = button('下载此模型', 'Download this model', () => {
-    $('download-model-choice').value = downloads[candidate];
-    if (!$('download-model-choice').value) throw new Error(text('此模型不在下载目录中。', 'This model is not in the download catalog.'));
-    $('download-qwen').click(); downloadDetails.open = true; $('model-download-progress').scrollIntoView({ block: 'nearest' });
-  }, 'local-asr-download');
-  actions.append(activate, choose, download);
+  actions.append(activate, choose);
+  const directDownloads = [];
+  function downloadControls(kind, slot, provider) {
+    const group = node('div', undefined, undefined, 'runtime-direct-download');
+    const start = button('下载', 'Download', () => startModelDownload(downloadID(provider())), `local-${kind}-download`);
+    const cancel = button('取消下载', 'Cancel download', cancelModelDownload, `local-${kind}-download-cancel`);
+    const status = node('span'); status.id = `local-${kind}-download-status`; status.setAttribute('role', 'status');
+    group.append(start, cancel, status);
+    directDownloads.push({ group, start, cancel, status, slot, provider });
+    return group;
+  }
   const modelFile = node('div', undefined, undefined, 'runtime-inline');
   const asrManagement = node('details', undefined, undefined, 'runtime-model-management');
   asrManagement.id = 'local-asr-management';
   asrManagement.append(node('summary', '管理…', 'Manage…'), actions, node('p', '查看模型不会更改当前转写模型。下载校验或启用成功后才会切换。', 'Browsing a model does not change the active model. It switches only after successful verification or activation.'));
-  modelFile.append(localStatus, asrManagement);
+  modelFile.classList.add('runtime-model-files');
+  modelFile.append(localStatus, downloadControls('asr', 'asrLocal', () => candidate), asrManagement);
   row(localASR, '模型文件', 'Model files', modelFile);
   asrCard.append(localASR);
   const systemWrap = node('div'); systemWrap.id = 'runtime-system-options';
@@ -161,7 +181,7 @@ export function installModelRuntimeUI({ api, getSettings, reload }) {
   const analysisManagement = node('details', undefined, undefined, 'runtime-model-management');
   analysisManagement.id = 'local-analysis-management';
   analysisManagement.append(node('summary', '管理…', 'Manage…'), analysisActions);
-  const analysisFiles = node('div', undefined, undefined, 'runtime-inline'); analysisFiles.append(analysisLocalStatus, analysisManagement);
+  const analysisFiles = node('div', undefined, undefined, 'runtime-inline runtime-model-files'); analysisFiles.append(analysisLocalStatus, downloadControls('analysis', 'analysisLocal', () => analysisCandidate), analysisManagement);
   row(localAnalysis, '模型文件', 'Model files', analysisFiles);
   analysisCard.append(localAnalysis, analysisService);
 
@@ -206,7 +226,7 @@ export function installModelRuntimeUI({ api, getSettings, reload }) {
   function localDescription(settings, slot, provider) {
     const config = settings.models?.[slot];
     const matches = provider === 'gemma-text' ? config?.family === 'gemma' : provider === 'llama' ? config?.provider === 'llama' && config.family !== 'gemma' : config?.provider === provider;
-    if (!matches) return runtime?.modelStatus?.[downloads[provider]]?.filesAvailable
+    if (!matches) return runtime?.modelStatus?.[downloadID(provider)]?.filesAvailable
       ? text('已下载，尚未启用', 'Downloaded, not activated')
       : text('还没下载', 'Not downloaded');
     const status = inspectedModels === modelSignature() ? runtime?.modelStatus?.[slot] : undefined;
@@ -223,7 +243,9 @@ export function installModelRuntimeUI({ api, getSettings, reload }) {
     selectSegment(acceleration, settings.llamaAcceleration || 'auto');
     localASR.hidden = asrMode !== 'local'; systemWrap.hidden = asrMode !== 'system';
     cloudHelp.hidden = asrMode !== 'cloud';
-    cloudHelp.textContent = settings.models?.asrCloud ? text('录音会发给你设置的云端服务转写。', 'Audio is sent to your configured cloud transcription service.') : text('还没设置云端转写服务，先点下面的「设置…」。', 'Configure a cloud transcription service below first.');
+    const asrAddress = settings.models?.asrCloud?.baseURL;
+    cloudHelp.textContent = asrAddress ? text('录音会发给你设置的转写服务。', 'Audio is sent to your configured transcription service.')
+        : text('还没设置转写服务，先点下面的「设置…」。', 'Configure a transcription service below first.');
     asrService.hidden = false;
     cloudRetranscribe.textContent = asrMode === 'gateway' ? text('密盒转写服务', 'Gateway transcription') : asrMode === 'cloud' ? text('云端转写服务', 'Cloud transcription') : text('云端重转', 'Cloud retranscription');
     retranscribeHint.hidden = ['cloud', 'gateway'].includes(asrMode);
@@ -256,8 +278,62 @@ export function installModelRuntimeUI({ api, getSettings, reload }) {
       element.textContent = config ? [preset?.name, config.model].filter(Boolean).join(' · ') : text('还没设置', 'Not configured');
     }
     localStatus.textContent = localDescription(settings, 'asrLocal', candidate);
+    const wantsDraft = windowsDraft && candidate === 'qwen-asr' && settings.qwenDraftEnabled !== false;
+    const profile = runtime?.draftProfile;
+    const active = settings.models?.asrLocal;
+    draftRow.hidden = !windowsDraft || candidate !== 'qwen-asr';
+    draftToggle.checked = settings.qwenDraftEnabled !== false;
+    draftInfo.hidden = !wantsDraft;
+    if (wantsDraft) {
+      const lines = [];
+      if (profile) {
+        lines.push(text('硬件推荐', 'Recommended') + ' · Qwen3-ASR ' + profile.tier + ' + DFlash');
+        lines.push(text('可用内存', 'Free RAM') + ' ' + profile.freeGiB.toFixed(1) + ' GiB · ' +
+          text('可用显存', 'Free VRAM') + ' ' + profile.gpuGiB.toFixed(1) + ' GiB');
+      } else lines.push(text('正在评估本机硬件…', 'Assessing hardware…'));
+      if (active?.draftTier) lines.push(text('当前配置', 'Configured') + ' · ' + active.draftTier + ' + DFlash');
+      const measured = profile?.calibration;
+      if (measured) {
+        if (measured.highAttempt) lines.push(text('1.7B 未通过本机实时转写检查，已切换到 0.6B', '1.7B did not pass the real-time audio check; switched to 0.6B'));
+        const label = text('语音实测', 'Audio test') + ' · ' + measured.testedTier;
+        lines.push(measured.elapsedMs == null ? label + text(' 未完成，已选用 0.6B', ' could not finish; selected 0.6B')
+          : label + ' · ' + text('处理 11 秒录音耗时 ', '11 s of audio in ') + (measured.elapsedMs / 1000).toFixed(1) + ' s');
+      }
+      const last = runtime?.lastAsrDraft;
+      if (last && last.tier === active?.draftTier) lines.push(last.fallback
+        ? text('上次转写使用了主模型回退。', 'Last transcription used the target model alone.')
+        : text('最近一段音频的草稿采纳', 'Draft tokens accepted for the latest clip') + ' ' + last.accepted + '/' + last.proposed + ' · ' + last.backend);
+      draftInfo.textContent = lines.join('。 ');
+    }
+    activate.disabled = wantsDraft && !runtime?.modelStatus?.[downloadID(candidate)]?.filesAvailable;
     analysisLocalStatus.textContent = localDescription(settings, 'analysisLocal', analysisCandidate);
-    download.hidden = candidate === 'whisper'; download.disabled = settings.modelDownloadActive === true;
+    const transfer = getModelDownload();
+    for (const control of directDownloads) {
+      const provider = control.provider(), id = downloadID(provider);
+      const config = settings.models?.[control.slot];
+      const matches = provider === 'gemma-text' ? config?.family === 'gemma' : provider === 'llama' ? config?.provider === 'llama' && config.family !== 'gemma' : config?.provider === provider;
+      const checked = inspectedModels === modelSignature() ? runtime?.modelStatus?.[id] : undefined;
+      const pair = provider === 'qwen-asr' && wantsDraft;
+      const installed = pair
+        ? checked?.filesAvailable === true && config?.draftTier === profile?.tier && runtime?.modelStatus?.[control.slot]?.filesAvailable === true
+        : checked?.filesAvailable === true || matches && inspectedModels === modelSignature() && runtime?.modelStatus?.[control.slot]?.filesAvailable === true;
+      const manifest = settings.downloadableModels?.find(model => model.id === id);
+      const listed = Boolean(manifest);
+      control.start.title = manifest ? `${text('下载', 'Download')} ${manifest.name} · ${(manifest.bytes / 1e9).toFixed(2)} GB` : '';
+      control.start.setAttribute('aria-label', control.start.title || text('下载', 'Download'));
+      control.start.hidden = !listed || !checked || installed;
+      control.start.disabled = transfer.busy;
+      control.start.dataset.modelId = id || '';
+      control.start.textContent = transfer.id === id && transfer.phase === 'failed' ? text('重试', 'Retry') : text('下载', 'Download');
+      control.cancel.hidden = !transfer.busy;
+      control.cancel.disabled = !transfer.canCancel;
+      control.status.textContent = transfer.id === id || transfer.busy ? transfer.message : '';
+      if (transfer.busy && transfer.id !== id) {
+        const name = settings.downloadableModels?.find(model => model.id === transfer.id)?.name;
+        if (name) control.status.textContent = `${name} · ${transfer.message}`;
+      }
+      control.group.hidden = control.start.hidden && control.cancel.hidden && !control.status.textContent;
+    }
     translationLanguage.value = settings.translationLanguage || '简体中文'; translationStyle.value = settings.translationStyle || 'general';
     const styleHints = { general: ['准确、通顺，读起来像中文母语者写的。', 'Accurate, fluent, and natural in the target language.'], tech: ['术语、产品名、代码和 API 名保留原文。', 'Preserve technical terms, product names, code and API names.'], fiction: ['保留人物口吻、语气和节奏，文学性优先。', 'Preserve character voice, tone and rhythm.'], academic: ['术语规范、句式严谨，长句可拆分，不加主观发挥。', 'Use precise terminology and formal phrasing without added opinions.'], news: ['简洁客观，人名地名用通行译法。', 'Be concise and objective, with established translations of names.'], forum: ['口语化，保留梗和语气，缩写意译。', 'Use conversational language, preserving tone and idioms.'], spoken: ['短句、适合朗读，便于做字幕或配音。', 'Use short sentences suitable for speech and subtitles.'], custom: ['用你在设置里写的提示词。', 'Use your custom instructions.'] };
     styleHint.textContent = text(...(styleHints[translationStyle.value] || styleHints.general));

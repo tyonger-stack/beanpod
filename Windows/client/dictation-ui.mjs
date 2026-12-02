@@ -12,6 +12,7 @@ export function installDictationUI(ui, api=window.workbench, beanpod=window.bean
   const notify=(msg,phase)=>{label.textContent=msg;void api.invoke('dictationHUD',phase,msg).catch(()=>{});};
   async function cleanup(session){
     clearTimeout(session.timer);
+    clearInterval(session.previewTimer);
     if(session.recorder){session.recorder.onstop=null;session.recorder.stop();}
     await session.audio?.close();
     if(session.deviceOwned){await beanpod.cancelDeviceDictation(session.token);session.deviceOwned=false;}
@@ -28,10 +29,12 @@ export function installDictationUI(ui, api=window.workbench, beanpod=window.bean
     if(active!==session)return;
     if(bytes.length<44+6400)throw new Error('录音太短，请按住快捷键说完一句再松开。');
     notify('正在转写…','processing');
+    await session.preview;
+    if(active!==session)return;
     const {text}=await beanpod.liveTranscribe(bytes);
     if(active!==session)return;
     let result=text,polishFailed=false;
-    if(session.prefs.dictationPolish){
+    if(session.prefs.dictationPolish || ['local','analysis'].includes(session.prefs.transcriptAssist)){
       try { result=await api.invoke('polishDictation',text); }catch {polishFailed=true;}
     }
     if(active!==session)return;
@@ -40,9 +43,27 @@ export function installDictationUI(ui, api=window.workbench, beanpod=window.bean
     notify(saved.reason+(polishFailed?' 已保留识别原文。':''),'done');
     if(saved.recordID)await ui.refresh();
   }
+  function startPreview(session, recorder) {
+    const rate = session.audio.context.sampleRate;
+    const windowSamples = 12 * rate;
+    let start = 0, lastEnd = 0, committed = '';
+    session.previewTimer = setInterval(() => {
+      if (session.preview || active !== session || session.stopPending || recorder.samples - lastEnd < rate) return;
+      const end = Math.min(recorder.samples, start + windowSamples);
+      lastEnd = end;
+      session.preview = beanpod.liveTranscribe(recorder.snapshot(start, end), true).then(({text}) => {
+        if (active !== session || session.stopPending) return;
+        const shown = [committed, text].filter(Boolean).join(' ');
+        if (text) { output.value = shown; notify(shown.slice(-160), 'partial'); }
+        if (end - start === windowSamples) { committed = shown; start = end; }
+      }).catch(() => {
+        if (end - start === windowSamples) start = end;
+      }).finally(() => { session.preview = null; });
+    }, 700);
+  }
   async function finish(session){
     if(active!==session || session.finishing)return;
-    session.stopPending=true;clearTimeout(session.timer);
+    session.stopPending=true;clearTimeout(session.timer);clearInterval(session.previewTimer);
     if(!session.ready)return;
     session.finishing=true;stop.disabled=true;
     try {
@@ -103,6 +124,7 @@ export function installDictationUI(ui, api=window.workbench, beanpod=window.bean
           catch(err){await failure(session,err);}
         };
         recorder.start();
+        if (mode === 'microphone' && session.prefs.localQwen && session.prefs.dictationRealtime) startPreview(session, recorder);
       }
       session.ready=true;
       if(session.stopPending)await finish(session);

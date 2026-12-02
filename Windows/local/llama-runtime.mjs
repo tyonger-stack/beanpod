@@ -66,7 +66,7 @@ function runtimePaths(config, options) {
   const platform = options.platform || process.platform;
   const paths = platform === 'win32' ? path.win32 : path;
   const resources = options.resourcesPath || config.runtimeResources || process.resourcesPath || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const name = options.kind === 'asr' || ['qwen-asr', 'gemma-asr'].includes(config.provider) ? 'llama-mtmd-cli' : 'llama-completion';
+  const name = options.kind === 'server' ? 'llama-server' : options.kind === 'asr' || ['qwen-asr', 'gemma-asr'].includes(config.provider) ? 'llama-mtmd-cli' : 'llama-completion';
   const suffix = platform === 'win32' ? '.exe' : '';
   const cpu = paths.join(resources, 'local-tools', 'llama', name + suffix);
   const vulkan = paths.join(resources, 'local-tools', 'llama-vulkan', name + suffix);
