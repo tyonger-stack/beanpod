@@ -2,7 +2,29 @@ import SwiftUI
 
 /// 设置窗口的五个页签共用一套窗口尺寸，超出一屏的内容在页签内滚动。
 struct SettingsView: View {
-    enum Pane: String, CaseIterable { case general, dictation, models, vocabulary, connect }
+    enum Pane: String, CaseIterable {
+        case general, dictation, models, vocabulary, connect
+
+        var title: String {
+            switch self {
+            case .general: String(localized: "通用")
+            case .dictation: String(localized: "语音输入")
+            case .models: String(localized: "模型")
+            case .vocabulary: String(localized: "词库")
+            case .connect: String(localized: "连接")
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .general: "gearshape"
+            case .dictation: "mic"
+            case .models: "cpu"
+            case .vocabulary: "character.book.closed"
+            case .connect: "link"
+            }
+        }
+    }
 
     @Environment(BeanStore.self) private var store
     @AppStorage("settingsPane") private var pane = Pane.general
@@ -12,13 +34,40 @@ struct SettingsView: View {
     var remoteBack: () -> Void = {}
 
     var body: some View {
-        TabView(selection: $pane) {
-            Tab("通用", systemImage: "gearshape", value: Pane.general) { GeneralPane() }
-            Tab("语音输入", systemImage: "mic", value: Pane.dictation) { DictationPane() }
-            Tab("模型", systemImage: "cpu", value: Pane.models) { ModelsPane() }
-            Tab("词库", systemImage: "character.book.closed", value: Pane.vocabulary) { VocabularyPane() }
-            Tab("连接", systemImage: "link", value: Pane.connect) { ConnectPane() }
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                ForEach(Pane.allCases, id: \.self) { item in
+                    Button { pane = item } label: {
+                        VStack(spacing: 5) {
+                            Image(systemName: item.symbol).font(.system(size: 22))
+                            Text(item.title).font(.callout)
+                        }
+                        .frame(width: 76, height: 58)
+                        .foregroundStyle(pane == item ? Theme.accent : .secondary)
+                        .background(pane == item ? Theme.accent.opacity(0.10) : .clear,
+                                    in: .rect(cornerRadius: 10))
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(pane == item ? .isSelected : [])
+                    .accessibilityIdentifier("settings-pane-" + item.rawValue)
+                }
+            }
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+            Divider()
+            Group {
+                switch pane {
+                case .general: GeneralPane()
+                case .dictation: DictationPane()
+                case .models: ModelsPane()
+                case .vocabulary: VocabularyPane()
+                case .connect: ConnectPane()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .navigationTitle(pane.title)
         .frame(width: 640, height: paneHeight)
         .background {
             SettingsWindowPosition { screen in paneHeight = SettingsWindowPosition.paneHeight(on: screen) }
@@ -249,6 +298,8 @@ private struct GeneralPane: View {
     var body: some View {
         @Bindable var settings = store.settings
         PaneFrame {
+            SystemPermissionsGroup()
+
             SettingsGroup(String(localized: "外观")) {
                 HStack(spacing: 12) {
                     ForEach(AppSettings.Appearance.allCases) { mode in
@@ -295,6 +346,38 @@ private struct GeneralPane: View {
                         .remoteFocusable { settings.autoProcess.toggle() }
                 }
             }
+        }
+    }
+}
+
+private struct SystemPermissionsGroup: View {
+    @Environment(Dictation.self) private var dictation
+    @State private var permissions = Permissions()
+
+    var body: some View {
+        SettingsGroup(String(localized: "系统权限"), footer: String(localized: "按需开启要使用的功能。点击按钮后由系统询问或打开对应设置；权限由你确认。")) {
+            ForEach(Permissions.Kind.allCases, id: \.self) { kind in
+                SettingRow(icon: kind.icon, title: kind.name, detail: kind.use) {
+                    if kind == .localNetwork {
+                        Text(permissions.statusText(kind)).font(.callout).foregroundStyle(.secondary)
+                    } else {
+                        StatusPill(ok: permissions.granted(kind), text: permissions.statusText(kind))
+                    }
+                    RemoteButton(permissions.granted(kind) || kind == .localNetwork ? "管理…" : "去开启…") {
+                        if permissions.granted(kind), let url = kind.settingsURL {
+                            NSWorkspace.shared.open(url)
+                        } else {
+                            permissions.request(kind, dictation: dictation)
+                        }
+                    }
+                    .accessibilityLabel(kind.name + "，" + (permissions.granted(kind) || kind == .localNetwork ? "管理权限" : "开启权限"))
+                }
+            }
+            RemoteButton("重新检查权限") { permissions.refresh() }
+        }
+        .onAppear { permissions.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            permissions.refresh()
         }
     }
 }
@@ -379,13 +462,13 @@ private struct MiniWindow: View {
 private struct DictationPane: View {
     @Environment(BeanStore.self) private var store
     @Environment(Dictation.self) private var dictation
-    @State private var trusted = AXIsProcessTrusted()
+    @State private var dictationPromptDraft = ""
 
     var body: some View {
         @Bindable var settings = store.settings
         let on = settings.dictationEnabled
         PaneFrame {
-            SettingsGroup(footer: String(localized: "在任何 App 里按住你选的那个键，录下所选来源的声音，松开后文字出现在光标处。使用这台 Mac 的声音来源，无需连接密盒。")) {
+            SettingsGroup(footer: String(localized: "在任意 App 里把光标放到输入位置，再按住快捷键说话。松开后在原处输入定稿，按 Esc 取消。")) {
                 SettingRow(icon: "mic.fill", title: String(localized: "按住按键录音，松开输入文字"), detail: on ? String(localized: "已打开。按住「\(Dictation.name(of: settings.dictationKey))」试试。") : String(localized: "关着的时候，密盒助手不会监听任何按键。")) {
                     Toggle("语音输入", isOn: Binding(get: { settings.dictationEnabled }, set: {
                         settings.dictationEnabled = $0
@@ -400,6 +483,14 @@ private struct DictationPane: View {
                 SettingRow(icon: store.sourceIcon, title: store.sourceName, detail: String(localized: "与侧栏的录音来源共用同一选择。")) {
                     EmptyView()
                 }
+            }
+
+            SettingsGroup(String(localized: "本机实时转录"), footer: String(localized: "使用应用内的 llama.cpp 和 Qwen3-ASR，音频在本机处理。选用 Mac 麦克风时实时显示识别文字，其他音源在松开快捷键后识别。")) {
+                SettingRow(icon: "waveform", title: String(localized: "说话时显示文字")) {
+                    Toggle("说话时显示文字", isOn: $settings.dictationRealtimeEnabled)
+                        .labelsHidden().toggleStyle(.switch)
+                }
+                QwenModelSettings()
             }
 
             SettingsGroup(String(localized: "怎么用")) {
@@ -444,28 +535,147 @@ private struct DictationPane: View {
             .disabled(!on)
             .opacity(on ? 1 : 0.5)
 
-            SettingsGroup(String(localized: "权限"), footer: String(localized: "密盒助手要靠「辅助功能」权限来听到这个按键、把文字打进其他 App。没有权限时，文字只会放进剪贴板。")) {
-                SettingRow(icon: "hand.raised", title: String(localized: "辅助功能")) {
-                    if trusted {
-                        StatusPill(ok: true, text: String(localized: "已允许"))
-                    } else {
-                        StatusPill(ok: false, text: String(localized: "未允许"))
-                        RemoteButton("去授权") { dictation.requestAccessibility() }
-                        RemoteButton("重新检查", action: refreshAccessibility)
+            SettingsGroup(String(localized: "听写整理提示词"), footer: String(localized: "只用于语音输入整理，不影响录音或实时字幕纠错。沿用转写纠错所选模型；关闭纠错时，打开「把口语理顺再输入」才会使用。留空使用默认提示词，最多 8000 字。")) {
+                VStack(alignment: .leading, spacing: 10) {
+                    TextEditor(text: $dictationPromptDraft)
+                        .font(.body)
+                        .frame(minHeight: 220)
+                        .accessibilityLabel(Text("听写整理提示词"))
+                        .onChange(of: dictationPromptDraft) { _, value in
+                            dictationPromptDraft = DictationTidy.boundedPrompt(value)
+                        }
+                    HStack {
+                        RemoteButton("使用这个提示词") {
+                            settings.dictationPrompt = dictationPromptDraft
+                            dictationPromptDraft = DictationTidy.effectivePrompt(settings.dictationPrompt)
+                        }
+                        RemoteButton("恢复默认提示词") {
+                            settings.dictationPrompt = ""
+                            dictationPromptDraft = DictationTidy.defaultPrompt
+                        }
                     }
                 }
+                .padding(12)
             }
+
+
         }
-        .onAppear { refreshAccessibility() }
+        .onAppear {
+            refreshAccessibility()
+            dictationPromptDraft = DictationTidy.effectivePrompt(settings.dictationPrompt)
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshAccessibility()
         }
     }
 
     private func refreshAccessibility() {
-        let current = AXIsProcessTrusted()
-        if trusted != current { trusted = current }
         dictation.refresh()
+    }
+
+
+}
+
+@MainActor @Observable
+final class QwenModelInstall {
+    static let shared = QwenModelInstall()
+    private(set) var tier: QwenDraftModels.Tier?
+    private(set) var progress = 0.0
+    private(set) var note = ""
+    private(set) var error: String?
+
+    func start(_ requestedTier: QwenDraftModels.Tier, store: BeanStore) {
+        guard tier == nil else { return }
+        tier = requestedTier
+        progress = 0
+        note = String(localized: "准备下载")
+        error = nil
+        Task {
+            defer { tier = nil; store.refreshASRAvailability() }
+            do {
+                _ = try await QwenDraftModels.install(requestedTier) { fraction, message in
+                    Task { @MainActor in
+                        self.progress = fraction
+                        self.note = message
+                    }
+                }
+                note = String(localized: "主模型与匹配草稿已就绪")
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct QwenModelSettings: View {
+    @Environment(BeanStore.self) private var store
+    @State private var installation = QwenModelInstall.shared
+    @State private var inspection = 0
+
+    var body: some View {
+        @Bindable var settings = store.settings
+        let _ = inspection
+        let tier = QwenASR.selectedTier
+        let active = QwenASR.activeTier
+        let targetReady = QwenDraftModels.targetInstalled(tier) != nil
+        let pairReady = QwenDraftModels.installed(tier) != nil
+        VStack(alignment: .leading, spacing: 12) {
+            SettingRow(icon: "cpu", title: "Qwen3-ASR", detail: String(localized: "录音转写与语音输入共用模型和草稿设置。")) {
+                Picker("Qwen3-ASR 模型规格", selection: $settings.qwenASRTier) {
+                    Text("自动推荐（\(QwenDraftModels.recommendedTier.rawValue)）").tag("auto")
+                    Text("0.6B · 轻量").tag("0.6B")
+                    Text("1.7B · 更高精度").tag("1.7B")
+                }
+                .labelsHidden()
+                .onChange(of: settings.qwenASRTier) { _, _ in store.refreshASRAvailability() }
+            }
+            HStack {
+                Text("llama.cpp 运行程序")
+                Spacer()
+                let bundled = FileManager.default.isExecutableFile(atPath: QwenASR.bundledServer.path)
+                StatusPill(ok: bundled, text: bundled ? String(localized: "应用内置") : String(localized: "未找到，请重新安装应用"))
+            }
+            HStack {
+                Text("\(tier.rawValue) 主模型 + 音频编码器")
+                Spacer()
+                StatusPill(ok: targetReady, text: targetReady ? String(localized: "已下载") : String(localized: "未下载"))
+            }
+            HStack {
+                Text("\(tier.rawValue) DFlash 匹配草稿")
+                Spacer()
+                StatusPill(ok: pairReady, text: pairReady ? String(localized: "已下载") : String(localized: "未下载"))
+            }
+            Toggle("DFlash 草稿模型加速", isOn: $settings.qwenDraftEnabled)
+                .toggleStyle(.switch)
+                .onChange(of: settings.qwenDraftEnabled) { _, _ in store.refreshASRAvailability() }
+            if settings.qwenASRTier == "auto", active != tier {
+                Text("当前使用已安装的 \(active.rawValue)；下载推荐模型后自动切换。")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Text(settings.qwenDraftEnabled
+                 ? "主模型和草稿规格必须一致；启用加速时需要整套模型就绪。"
+                 : "草稿加速已关闭，识别只使用主模型和音频编码器。")
+                .font(.callout).foregroundStyle(.secondary)
+            if let downloading = installation.tier {
+                ProgressView(value: installation.progress)
+                Text("\(downloading.rawValue) · \(installation.note)").font(.callout).foregroundStyle(.secondary)
+            } else {
+                HStack {
+                    RemoteButton(pairReady ? "校验整套模型" : "下载主模型和匹配草稿") {
+                        installation.start(tier, store: store)
+                    }
+                    RemoteButton("重新检查") {
+                        inspection += 1
+                        store.refreshASRAvailability()
+                    }
+                }
+                if let error = installation.error {
+                    Text(error).font(.callout).foregroundStyle(Theme.amber).textSelection(.enabled)
+                } else if !installation.note.isEmpty {
+                    Text(installation.note).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 }
 
@@ -523,7 +733,7 @@ private struct ModelsPane: View {
                         ProgressView().controlSize(.small)
                         Text(note).foregroundStyle(.secondary)
                     } else if let server {
-                        Text(server.path.hasPrefix("/Applications/") ? String(localized: "借用 \(server.pathComponents.dropFirst(2).first ?? String(localized: "其他 App"))") : String(localized: "已安装"))
+                        Text(server.path.hasPrefix(Bundle.main.bundleURL.path) ? String(localized: "应用内置") : String(localized: "已安装"))
                             .foregroundStyle(.secondary)
                         RemoteButton("重新检查") { store.refreshASRAvailability() }
                     } else {
@@ -557,6 +767,19 @@ private struct ModelsPane: View {
                     }
                     .pickerStyle(.segmented).labelsHidden().fixedSize()
                 }
+                line(String(localized: "转写后纠错")) {
+                    Picker("转写后纠错", selection: $settings.transcriptAssist) {
+                        ForEach(AppSettings.TranscriptAssist.allCases) { mode in
+                            Text(mode.name).tag(mode)
+                        }
+                    }.labelsHidden()
+                }
+                Toggle("录音时纠错", isOn: $settings.liveTranscriptAssist).toggleStyle(.switch)
+                    .remoteFocusable { settings.liveTranscriptAssist.toggle() }
+                Text("使用上面的纠错模型修订最近两句字幕，较早字幕固定。原始识别文字保留。远程模型仅接收字幕文字，语音识别独立运行；仅本机模式不发送到远程服务。")
+                    .font(.callout).foregroundStyle(.secondary)
+                Text("只纠正标点和明显识别错误，保留原文。仅本机模式不会回退到云端；跟随整理模型时，如配置了远程服务，只发送文字稿和相关纠错词库，不发送音频。")
+                    .font(.callout).foregroundStyle(.secondary)
                 switch settings.engine {
                 case .qwen:
                     line(String(localized: "本机转写模型")) {
@@ -568,18 +791,22 @@ private struct ModelsPane: View {
                         .pickerStyle(.segmented).labelsHidden()
                         .onChange(of: settings.localASRModel) { _, _ in store.localASRSelectionChanged() }
                     }
+                    if settings.localASRModel == .qwen {
+                        QwenModelSettings()
+                    } else {
                     line(String(localized: "模型文件")) {
                         downloadView(store.asrJob, ready: QwenASR.modelInstalled(selection: settings.localASRModel),
                                      readyText: String(localized: "\(settings.localASRModel.asrName) · 已下载"),
                                      size: settings.localASRModel.asrSize) { store.downloadASRModel() }
-                    }
+                    }                    }
+
                     if settings.localASRModel.funASR != nil {
                         let hint = settings.localASRModel == .nano
                             ? String(localized: "使用本机 CPU 转写。录音不会上传。")
                             : String(localized: "在这台 Mac 上运行，录音不会上传。Paraformer 使用应用内的转写程序，不需要 llama-server。")
                         Text(store.localASRReadinessHint ?? hint)
                             .font(.callout).foregroundStyle(store.asrAvailable ? Color.secondary : Theme.amber)
-                    } else {
+                    } else if settings.localASRModel != .qwen {
                         Text(store.asrAvailable ? "在这台 Mac 上运行，录音不会上传。" : "还没准备好之前，暂时用系统语音识别顶上。")
                             .font(.callout).foregroundStyle(store.asrAvailable ? Color.secondary : Theme.amber)
                     }
@@ -704,6 +931,9 @@ private struct ModelsPane: View {
 
     private func serverHint(_ server: URL?) -> String {
         if store.serverInstall != nil { return String(localized: "正在用 Homebrew 安装 llama.cpp，大约 1 分钟，装好会自动检测。") }
+        if let server, server.path.hasPrefix(Bundle.main.bundleURL.path) {
+            return String(localized: "Qwen3-ASR 使用应用内置的 llama.cpp；无需安装其他语音应用或单独启动服务。")
+        }
         if let server, server.path.hasPrefix("/Applications/") {
             return String(localized: "Qwen3-ASR、Gemma 4 E2B 和本机整理模型靠它运行；Paraformer 不需要它。现在借用的是别的 App 里带的那份，那个 App 删掉就用不了了；建议点「高级」看看位置，或者用 Homebrew 装一份（brew install llama.cpp）。")
         }
@@ -1144,8 +1374,8 @@ private struct CloudASRSheet: View {
         @Bindable var settings = store.settings
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("云端转写").font(.title2.bold())
-                Text("兼容 OpenAI「/audio/transcriptions」接口的服务都能用；小米 MiMo 走它自己的转写模型。用它转写时，录音会发给这家服务商。密钥存在系统钥匙串里。")
+                Text("兼容转写服务").font(.title2.bold())
+                Text("支持 OpenAI 风格的音频转写接口。使用远程服务时，录音会发送到所填地址。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {

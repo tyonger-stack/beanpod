@@ -52,6 +52,16 @@ struct RecordStage: View {
             .padding(.horizontal, 36).padding(.top, 18).padding(.bottom, 30)
             .animation(.spring(response: 0.45, dampingFraction: 1), value: reading)
         }
+        .onAppear { store.setLiveTranscriptAssistVisible(true) }
+        .onDisappear { store.setLiveTranscriptAssistVisible(false) }
+        .onChange(of: store.settings.transcriptAssist) {
+            store.setLiveTranscriptAssistVisible(false)
+            store.setLiveTranscriptAssistVisible(true)
+        }
+        .onChange(of: store.settings.liveTranscriptAssist) {
+            store.setLiveTranscriptAssistVisible(false)
+            store.setLiveTranscriptAssistVisible(true)
+        }
         .environment(\.colorScheme, .dark)
         .foregroundStyle(Theme.paper)
     }
@@ -102,11 +112,16 @@ struct RecordStage: View {
 
     @ViewBuilder private var caption: some View {
         Group {
-            if let last = store.liveSegments.last {
+            if let last = store.liveProvisional ?? store.liveSegments.last {
                 VStack(spacing: 8) {
-                    Text(store.settings.liveTidy ? stripFillers(last.text) : last.text)
+                    Text(captionText(last))
                         .font(.system(size: 26, weight: .medium)).lineLimit(2).multilineTextAlignment(.center)
                         .id(last.id).transition(.opacity.combined(with: .offset(y: 8)))
+                    assistedCaption(last.id)
+                    if let status = assistStatus {
+                        Text(status)
+                            .font(.caption).foregroundStyle(Theme.paper.opacity(0.5))
+                    }
                     if store.xiaomiRecording {
                         Text(store.xiaomiLiveStatus).font(.callout).foregroundStyle(Theme.paper.opacity(0.55))
                     } else if store.recordingOnMac, let note = store.liveNote {
@@ -136,14 +151,17 @@ struct RecordStage: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: size * 0.7) {
-                    ForEach(store.liveSegments) { seg in
+                    ForEach(store.liveSegments + (store.liveProvisional.map { [$0] } ?? [])) { seg in
                         HStack(alignment: .firstTextBaseline, spacing: 16) {
                             Text(clock(seg.start)).font(.callout.monospacedDigit()).foregroundStyle(Theme.paper.opacity(0.35))
                                 .frame(width: 48, alignment: .trailing)
-                            Text(store.settings.liveTidy ? stripFillers(seg.text) : seg.text)
+                            VStack(alignment: .leading, spacing: 8) {
+                            Text(captionText(seg))
                                 .font(.system(size: size, weight: .medium)).lineSpacing(size * 0.35)
                                 .textSelection(.enabled)
-                                .foregroundStyle(seg.id == store.liveSegments.last?.id ? Theme.paper : Theme.paper.opacity(0.6))
+                                .foregroundStyle(seg.id == (store.liveProvisional ?? store.liveSegments.last)?.id ? Theme.paper : Theme.paper.opacity(0.6))
+                            assistedCaption(seg.id)
+                            }
                         }
                         .id(seg.id)
                         .transition(.opacity.combined(with: .offset(y: 8)))
@@ -157,7 +175,39 @@ struct RecordStage: View {
                 .animation(.easeOut(duration: 0.25), value: store.liveSegments.count)
             }
             .onChange(of: store.liveSegments.count) { withAnimation { proxy.scrollTo("tail", anchor: .bottom) } }
+            .onChange(of: store.liveProvisional?.text) { withAnimation { proxy.scrollTo("tail", anchor: .bottom) } }
             .onAppear { proxy.scrollTo("tail", anchor: .bottom) }
+        }
+    }
+
+    private var assistStatus: String? {
+        guard store.settings.liveTranscriptAssist else { return nil }
+        if store.settings.transcriptAssist == .off {
+            return String(localized: "请先选择转写纠错模型，当前保留原始字幕。")
+        }
+        if (store.settings.transcriptAssist == .local && !store.localLLMReady)
+            || (store.settings.transcriptAssist == .analysis && !store.analysisAvailable) {
+            return String(localized: "纠错模型未就绪，保留原始字幕，录音继续。")
+        }
+        return nil
+    }
+
+    private func captionText(_ segment: Segment) -> String {
+        if store.settings.liveTranscriptAssist,
+           let row = store.liveAssist.caption(id: segment.id) {
+            return row.correction ?? row.source
+        }
+        return store.settings.liveTidy ? stripFillers(segment.text) : segment.text
+    }
+
+    @ViewBuilder private func assistedCaption(_ id: TimeInterval) -> some View {
+        if store.settings.liveTranscriptAssist,
+           let row = store.liveAssist.caption(id: id) {
+            VStack(alignment: .leading, spacing: 4) {
+
+                Text(row.phase == .confirmed ? "字幕已固定" : (row.phase == .pending ? "等待纠错 · 原文已保留" : "字幕草稿 · 原文已保留"))
+                    .font(.caption).foregroundStyle(Theme.paper.opacity(0.5))
+            }
         }
     }
 
@@ -190,7 +240,7 @@ struct RecordStage: View {
                 RemoteButton { store.settings.liveFontSize = min(48, store.settings.liveFontSize + 2) } label: { Image(systemName: "textformat.size.larger") }
                     .buttonStyle(.glass).controlSize(.extraLarge).help("字大一点").accessibilityLabel("字大一点")
                 RemoteButton {
-                    copy(store.liveSegments.map { store.settings.liveTidy ? stripFillers($0.text) : $0.text }.joined(separator: "\n"))
+                    copy((store.liveSegments + (store.liveProvisional.map { [$0] } ?? [])).map { captionText($0) }.joined(separator: "\n"))
                     store.toast("doc.on.doc", String(localized: "已拷贝"))
                 } label: { Image(systemName: "doc.on.doc") }
                     .buttonStyle(.glass).controlSize(.extraLarge).help("拷贝到现在为止的全部文字").accessibilityLabel("拷贝全部文字")
@@ -199,7 +249,7 @@ struct RecordStage: View {
                 Label(reading ? "只看当前" : "全部文字", systemImage: reading ? "rectangle.compress.vertical" : "text.alignleft")
             }
             .buttonStyle(.glass).controlSize(.extraLarge)
-            .disabled(store.liveSegments.isEmpty && !reading)
+            .disabled(store.liveSegments.isEmpty && store.liveProvisional == nil && !reading)
             .help(reading ? "回到只看时间和刚说的那一句" : "从头到尾看这次录音出的字，适合投到屏幕上")
 
             RemoteButton { store.finishRecording() } label: {

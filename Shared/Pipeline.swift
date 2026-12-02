@@ -32,17 +32,24 @@ extension BeanStore {
 
     /// 按设置的先后顺序，挨个试能用的模型，直到有一个成功。
     func withLLM<T: Sendable>(_ work: @Sendable (LLMConfig) async throws -> T) async throws -> T {
+        try Task.checkCancellation()
         let mode = settings.analysisMode
         if mode == .miBox {
             guard let config = settings.miBoxLLMConfig else { throw MiBoxError.analysisNotConfigured }
             do { return try await work(config) }
-            catch { throw MiBoxError.requestFailed(error.localizedDescription) }
+            catch {
+                try Task.checkCancellation()
+                if error is CancellationError { throw error }
+                throw MiBoxError.requestFailed(error.localizedDescription)
+            }
         }
         let cloud = cloudConfig, localReady = localLLMReady
         let serverPath = settings.llamaServerPath, selection = settings.localAnalysisModel
         var lastError: Error = AnalyzerError.notConfigured
         if mode != .local, let cloud {
             do { return try await work(cloud) } catch {
+                try Task.checkCancellation()
+                if error is CancellationError { throw error }
                 lastError = error
                 addLog("云端分析模型失败：\(error.localizedDescription)")
             }
@@ -51,6 +58,8 @@ extension BeanStore {
             do {
                 return try await LocalLLM.shared.withRunning(serverPath: serverPath, selection: selection, work: work)
             } catch {
+                try Task.checkCancellation()
+                if error is CancellationError { throw error }
                 lastError = error
                 addLog("本机分析模型失败：\(error.localizedDescription)")
             }
@@ -142,8 +151,15 @@ extension BeanStore {
     private func run(_ id: UInt32) async {
         guard let rec = recordings.first(where: { $0.id == id }) else { return }
 
+        #if os(macOS)
+        let assist = settings.transcriptAssist
+        #else
+        let assist = AppSettings.TranscriptAssist.off
+        #endif
+
+        let needsASR = (rec.transcript ?? "").isEmpty || retranscribing.contains(id)
         // 1. 转写
-        if (rec.transcript ?? "").isEmpty || retranscribing.contains(id) {
+        if needsASR {
             stages[id] = .transcribing(0)
             do {
                 let segments: [Segment], engine: String
@@ -160,7 +176,8 @@ extension BeanStore {
                             if case .transcribing = self?.stages[id] { self?.stages[id] = .transcribing(fraction) }
                         }
                     }
-                    engine = "\(useMiBox ? String(localized: "密盒") : "云端") · \(asr.model)"
+                    let service = useMiBox ? String(localized: "密盒") : String(localized: "云端")
+                    engine = "\(service) · \(asr.model)"
                 } else if settings.engine == .qwen, asrAvailable || settings.localASRModel.funASR != nil {
                     let selection = settings.localASRModel
                     if selection.funASR != nil, !asrAvailable {
@@ -178,7 +195,11 @@ extension BeanStore {
                     engine = "系统语音识别"
                 }
                 guard let i = index(id) else { return }
-                recordings[i].segments = segments.map { Segment(start: $0.start, text: applyVocabulary($0.text)) }
+                recordings[i].segments = segments.map { segment in
+                    var value = segment
+                    if assist == .off { value.text = applyVocabulary(value.text) }
+                    return value
+                }
                 recordings[i].transcript = recordings[i].segments.map(\.text).joined(separator: "\n")
                 recordings[i].translation = nil
                 recordings[i].transcribedBy = engine
@@ -192,8 +213,28 @@ extension BeanStore {
             }
         }
 
+        #if os(macOS)
+        if assist != .off, needsASR || rec.analyzedBy == nil, let i = index(id) {
+            let raw = recordings[i].segments
+            do {
+                let corrections = try await assistTranscript(raw.map(\.text), mode: assist, seconds: 25,
+                                                          eligible: raw.map { $0.clean == nil })
+                guard let current = index(id) else { return }
+                for (n, text) in corrections where recordings[current].segments.indices.contains(n)
+                    && recordings[current].segments[n] == raw[n] && raw[n].clean == nil {
+                    recordings[current].segments[n].clean = text
+                    recordings[current].translation = nil
+                }
+                saveLibrary()
+            } catch { if Task.isCancelled || error is CancellationError { return } }
+        }
+        #endif
+        guard !Task.isCancelled else { return }
+
         // 2. 整理
-        guard let i = index(id), let spoken = recordings[i].transcript else { return }
+        guard let i = index(id), let original = recordings[i].transcript else { return }
+        let spoken = assist == .off || recordings[i].segments.isEmpty ? original
+            : recordings[i].segments.map { $0.clean ?? $0.text }.joined(separator: "\n")
         // 录音时标过重点的句子，单独告诉分析模型：这些是说话人自己认为要紧的
         let flagged = Self.markedSentences(recordings[i])
         let transcript = flagged.isEmpty ? spoken
@@ -252,6 +293,8 @@ extension BeanStore {
         recordings[j].people = result.people
         recordings[j].analyzedBy = result.source
         saveLibrary()
+
+        guard assist == .off else { return }
 
         // 3. 润色：每句出一个去掉语气词、理顺了的版本，原文照旧留着
         let raw = recordings[j].segments
@@ -585,8 +628,8 @@ extension BeanStore {
         #endif
         guard dictationCaptureID == nil else { return }
         refreshASRAvailability()
-        guard settings.liveTranscribe, asrAvailable, encryptionReady, pull == nil, live == nil else {
-            liveNote = settings.liveTranscribe && !asrAvailable ? localASRReadinessHint : nil
+        guard settings.wantsLiveCaptions, asrAvailable, encryptionReady, pull == nil, live == nil else {
+            liveNote = settings.wantsLiveCaptions && !asrAvailable ? localASRReadinessHint : nil
             return
         }
         var capture = LiveCapture()
@@ -597,6 +640,12 @@ extension BeanStore {
             send(Command.pullFile(currentDeviceFile, offset: 0, realtime: true))
         }
         live = capture
+        #if os(macOS)
+        let streaming = settings.localASRModel == .qwen
+        let captionSession = UUID()
+        liveCaptionSession = streaming ? captionSession : nil
+        liveProvisional = nil
+        #endif
         if reset { liveSegments = []; liveLevels = []; liveLevelTotal = 0 }
         livePending = 0
         liveNote = nil
@@ -616,23 +665,58 @@ extension BeanStore {
             await QwenASR.shared.warmUp(serverPath: server, selection: self?.settings.localASRModel ?? .qwen)
             var cursor: UInt32?            // 下一段从哪一帧开始
             var origin: UInt32?            // 这次录音收到的第一帧，用来算时间
+            #if os(macOS)
+            var previewEnd: UInt32?
+            #endif
             while let self, self.liveActive, !Task.isCancelled {
+                #if os(macOS)
+                try? await Task.sleep(for: .milliseconds(streaming ? 150 : 700))
+                #else
                 try? await Task.sleep(for: .milliseconds(700))
+                #endif
+                guard self.liveActive, !Task.isCancelled else { break }
                 let flush = self.liveFlush
                 if flush { try? await Task.sleep(for: .milliseconds(500)); self.liveFlush = false }
+                #if os(macOS)
+                if streaming {
+                    guard self.liveCaptionSession == captionSession else { break }
+                    await self.liveStreamingStep(cursor: &cursor, origin: &origin, previewEnd: &previewEnd,
+                        session: captionSession, final: flush)
+                } else {
+                    await self.liveStep(cursor: &cursor, origin: &origin, final: flush)
+                }
+                #else
                 await self.liveStep(cursor: &cursor, origin: &origin, final: flush)
+                #endif
             }
+            guard !Task.isCancelled else { return }
+            #if os(macOS)
+            if streaming {
+                await self?.liveStreamingStep(cursor: &cursor, origin: &origin, previewEnd: &previewEnd,
+                    session: captionSession, final: true)
+            } else {
+                await self?.liveStep(cursor: &cursor, origin: &origin, final: true)
+            }
+            #else
             await self?.liveStep(cursor: &cursor, origin: &origin, final: true)
+            #endif
         }
     }
 
     /// 停止录音时调用：把最后没出完的那一段补上。
     func endLiveTranscript() async {
         guard liveActive else { return }
+        let endingCapture = live?.id
         // 等最后一点声音传到
         try? await Task.sleep(for: .milliseconds(600))
+        guard live?.id == endingCapture else { return }
         liveActive = false
         await liveTask?.value
+        guard live?.id == endingCapture else { return }
+        #if os(macOS)
+        liveCaptionSession = nil
+        liveProvisional = nil
+        #endif
         liveTask = nil
         live = nil
         livePending = 0
@@ -700,6 +784,58 @@ extension BeanStore {
         liveSegments.append(Segment(start: Double(start - base) * 0.02, text: applyVocabulary(text)))
         addLog("实时转写 [\(clock(Double(start - base) * 0.02))] \(cut) 帧：\(text)")
     }
+
+    #if os(macOS)
+    private func liveStreamingStep(cursor: inout UInt32?, origin: inout UInt32?, previewEnd: inout UInt32?,
+                                   session: UUID, final: Bool) async {
+        guard !Task.isCancelled, liveCaptionSession == session,
+              let capture = live, let first = capture.firstSequence else { return }
+        if origin == nil { origin = first }
+        var start = cursor ?? first
+        if start < first { start = first; previewEnd = nil; liveProvisional = nil }
+        if capture.frames[start] == nil, let next = capture.frames.keys.filter({ $0 > start }).min(),
+           (capture.frames.keys.max() ?? start) > start + 50 {
+            start = next; previewEnd = nil; liveProvisional = nil
+        }
+        cursor = start
+        guard let base = origin else { return }
+        var frames = Data()
+        var n: UInt32 = 0
+        let limit: UInt32 = final ? 1200 : 600
+        while n < limit, let frame = capture.frames[start + n] { frames.append(contentsOf: frame); n += 1 }
+        livePending = Double(n) * 0.02
+        guard n >= (final ? 15 : 25) else { return }
+        let decoded = await Task.detached { Self.decodeFrames(frames) }.value
+        guard !Task.isCancelled, liveCaptionSession == session, live?.id == capture.id,
+              live?.frames[start] != nil, let samples = decoded, !samples.isEmpty else { return }
+        let cut = final ? Int(n) : (n >= 100 ? Self.lastPause(in: samples, forced: n >= 600) : nil)
+        let committed = cut != nil
+        if !committed, let previewEnd, start + n < previewEnd + 40 { return }
+        let count = min(Int(n), cut ?? Int(n))
+        guard count > 0 else { return }
+        let piece = Array(samples.prefix(count * 320))
+        var text: String?
+        if Self.hasSpeech(piece) {
+            previewEnd = start + n
+            text = try? await QwenASR.shared.transcribe(samples: piece, serverPath: settings.llamaServerPath, selection: .qwen)
+        }
+        guard !Task.isCancelled, liveCaptionSession == session, live?.id == capture.id,
+              live?.frames[start] != nil else { return }
+        if committed {
+            let next = start + UInt32(count)
+            cursor = next
+            previewEnd = nil
+            let remainingFrames = live?.frames.filter { $0.key >= next } ?? [:]
+            live?.frames = remainingFrames
+            liveProvisional = nil
+            livePending = Double(Int(n) - count) * 0.02
+        }
+        guard let text, !text.isEmpty, !Self.isFiller(text) else { return }
+        let segment = Segment(start: Double(start - base) * 0.02, text: applyVocabulary(text))
+        if committed { liveSegments.append(segment) }
+        else if liveProvisional?.text != segment.text || liveProvisional?.start != segment.start { liveProvisional = segment }
+    }
+    #endif
 
     /// 在一段声音里找最后一个停顿，返回它所在的帧号（每帧 20 毫秒）；没有就返回 nil。
     /// 「停顿」的标准跟着这段声音自己的音量走：连续 0.3 秒明显比说话时安静。
@@ -1112,6 +1248,12 @@ extension BeanStore {
     }
 
     func downloadASRModel() {
+        #if os(macOS)
+        if settings.localASRModel == .qwen {
+            QwenModelInstall.shared.start(QwenASR.selectedTier, store: self)
+            return
+        }
+        #endif
         let kind: ModelDownload = switch settings.localASRModel {
         case .qwen: .qwenASR
         case .gemma: .gemma

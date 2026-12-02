@@ -58,6 +58,7 @@ final class BeanStore {
 
     /// 语音输入时的实时收音：录音豆边录边把音频传过来。
     struct LiveCapture {
+        let id = UUID()
         var fileID: UInt32?
         var decryptor: FileDecryptor?
         /// 按序号存每一帧。实时传输是从请求那一刻开始的，开头的几帧要事后单独补。
@@ -83,7 +84,21 @@ final class BeanStore {
 
     // 实时转写
     var liveActive = false
-    var liveSegments: [Segment] = []
+    var liveSegments: [Segment] = [] {
+        didSet {
+            #if os(macOS)
+            syncLiveTranscriptAssist()
+            #endif
+        }
+    }
+    #if os(macOS)
+    var liveProvisional: Segment?
+    @ObservationIgnored var liveCaptionSession: UUID?
+    var liveAssist = LiveTranscriptAssistState()
+    @ObservationIgnored var liveAssistCursor = 0
+    @ObservationIgnored var liveAssistVisible = false
+    @ObservationIgnored var liveAssistTask: Task<Void, Never>?
+    #endif
     /// 还没出字的那一小段已经攒了多少秒声音。
     var livePending: TimeInterval = 0
     var liveNote: String?
@@ -593,6 +608,7 @@ final class BeanStore {
     /// 结束这条录音。结束后设备才把它当成一条完整的录音，才能下载；下次再录是新的一条。
     func finishRecording() {
         #if os(macOS)
+        setLiveTranscriptAssistVisible(false)
         if xiaomiRecording { finishXiaomiRecording(); return }
         #endif
         if macRec != .off { finishMacRecording(); return }
@@ -851,6 +867,16 @@ final class BeanStore {
                 l.frames[s.sequence] = l.decryptor?.decrypt(s.data, sequence: s.sequence) ?? s.data
                 if s.marked, !l.scratch { addMark(Double(s.sequence) * 0.02) }
             }
+            #if os(macOS)
+            if !l.scratch, liveCaptionSession != nil, let newest = l.frames.keys.max(), newest >= 1200 {
+                let floor = newest - 1199
+                if l.frames.keys.contains(where: { $0 < floor }) {
+                    l.frames = l.frames.filter { $0.key >= floor }
+                    liveProvisional = nil
+                    liveNote = String(localized: "字幕处理较慢，已跳过部分实时字幕。完整录音仍会在结束后转写。")
+                }
+            }
+            #endif
             l.lastActivity = .now
             // 开头补齐了就叫停，不用把整段再传一遍
             if let until = l.fillUntil, (0..<until).allSatisfy({ l.frames[$0] != nil }) {

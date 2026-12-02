@@ -1,20 +1,215 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "没有插入，已复制，按 ⌘V 粘贴": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t insert. Copied. Press ⌘V to paste."
+          }
+        }
+      }
+    },
+    "未能插入或复制，可在语音输入中查看结果": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t insert or copy. See the result in Dictation."
+          }
+        }
+      }
+    },
+    "未能插入或复制，请重试": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t insert or copy. Try again."
+          }
+        }
+      }
+    },
+    "兼容转写服务": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible transcription service"
+          }
+        }
+      }
+    },
+    "支持 OpenAI 风格的音频转写接口。使用远程服务时，录音会发送到所填地址。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supports OpenAI-style audio transcription. Remote services receive audio at the address you enter."
+          }
+        }
+      }
+    },
+    "使用本机 SGLang Omni 服务": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use a local SGLang Omni service"
+          }
+        }
+      }
+    },
+    "本机端口": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local port"
+          }
+        }
+      }
+    },
+    "录音交给你启动的本机 SGLang Omni 服务转写。草稿加速由服务端配置。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audio is sent to the SGLang Omni service you start on this computer. Configure draft acceleration on the server."
+          }
+        }
+      }
+    },
+    "关闭转写纠错": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭转写纠错"
+          }
+        }
+      }
+    },
+    "仅本机纠错": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅本机纠错"
+          }
+        }
+      }
+    },
+    "跟随整理模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Follow Analysis"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟随整理模型"
+          }
+        }
+      }
+    },
+    "转写后纠错": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transcript correction"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转写后纠错"
+          }
+        }
+      }
+    },
+    "只纠正标点和明显识别错误，保留原文。仅本机模式不会回退到云端；跟随整理模型时，如配置了远程服务，只发送文字稿和相关纠错词库，不发送音频。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Correct punctuation and clear recognition errors while preserving the original. Local only never falls back to cloud. Following Analysis sends only the transcript and relevant vocabulary to a configured remote service, never audio."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只纠正标点和明显识别错误，保留原文。仅本机模式不会回退到云端；跟随整理模型时，如配置了远程服务，只发送文字稿和相关纠错词库，不发送音频。"
+          }
+        }
+      }
+    },
     "语音输入正在进行，请稍后再录音": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Dictation is in progress. Wait before starting a recording." } } }
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dictation is in progress. Wait before starting a recording."
+          }
+        }
+      }
     },
     "录音或下载正在进行，请结束后再用语音输入": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Finish the recording or download before starting dictation." } } }
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finish the recording or download before starting dictation."
+          }
+        }
+      }
     },
     "请在系统设置的「隐私与安全性 → 麦克风」中允许密盒助手使用麦克风": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Allow Mi Box Assistant to use the microphone in System Settings → Privacy & Security → Microphone." } } }
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow Mi Box Assistant to use the microphone in System Settings → Privacy & Security → Microphone."
+          }
+        }
+      }
     },
     "电脑声音采集未能启动，请检查「屏幕与系统音频录制」权限后重试": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Computer audio could not start. Check the Screen & System Audio Recording permission and try again." } } }
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Computer audio could not start. Check the Screen & System Audio Recording permission and try again."
+          }
+        }
+      }
     },
     "默认优先使用已连接的密盒。断开时使用所选的 Mac 音源。也可以在侧栏手动切换。": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "By default, a connected Mi Box takes priority. When disconnected, the selected Mac audio source is used. You can switch sources in the sidebar." } } }
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "By default, a connected Mi Box takes priority. When disconnected, the selected Mac audio source is used. You can switch sources in the sidebar."
+          }
+        }
+      }
     },
     "在任何 App 里按住你选的那个键，录下所选来源的声音，松开后文字出现在光标处。使用这台 Mac 的声音来源，无需连接密盒。": {
       "localizations": {
@@ -17335,6 +17530,116 @@
           "stringUnit": {
             "state": "translated",
             "value": "The recording will be fully transcribed and summarized afterward."
+          }
+        }
+      }
+    },
+    "录音时纠错": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Correct captions while recording"
+          }
+        }
+      }
+    },
+    "使用上面的纠错模型修订最近两句字幕，较早字幕固定。原始识别文字保留。远程模型仅接收字幕文字，语音识别独立运行；仅本机模式不发送到远程服务。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uses the correction model above to revise the latest two captions. Older captions are fixed and original ASR text is preserved. Remote models receive caption text only; ASR runs separately. Local-only mode never sends text to remote services."
+          }
+        }
+      }
+    },
+    "字幕已固定": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Caption confirmed"
+          }
+        }
+      }
+    },
+    "等待纠错 · 原文已保留": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Correction pending · Source preserved"
+          }
+        }
+      }
+    },
+    "字幕草稿 · 原文已保留": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Caption draft · Source preserved"
+          }
+        }
+      }
+    },
+    "请先选择转写纠错模型，当前保留原始字幕。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a transcript correction model first. Original captions are preserved."
+          }
+        }
+      }
+    },
+    "纠错模型未就绪，保留原始字幕，录音继续。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Correction model is unavailable. Original captions are preserved and recording continues."
+          }
+        }
+      }
+    },
+    "听写整理提示词": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dictation tidy prompt"
+          }
+        }
+      }
+    },
+    "使用这个提示词": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply this prompt"
+          }
+        }
+      }
+    },
+    "恢复默认提示词": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore default prompt"
+          }
+        }
+      }
+    },
+    "只用于语音输入整理，不影响录音或实时字幕纠错。沿用转写纠错所选模型；关闭纠错时，打开「把口语理顺再输入」才会使用。留空使用默认提示词，最多 8000 字。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Used only for voice dictation, not recording or live caption correction. Uses the selected transcript correction model; when correction is off, enable Polish before typing. Leave blank for the default prompt. Maximum 8,000 characters."
           }
         }
       }

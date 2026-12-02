@@ -72,7 +72,7 @@ extension BeanStore {
             var microphone: MacMicrophoneCapture?
             if source != .mic {
                 captionNote = String(localized: "实时字幕目前只支持麦克风。电脑声音和混合录音会在结束后完整转写。")
-            } else if !settings.liveTranscribe {
+            } else if !settings.wantsLiveCaptions {
                 captionNote = String(localized: "未开启「边录边出字」。录音结束后会完整转写。")
             } else if !asrAvailable {
                 captionNote = localASRReadinessHint
@@ -103,7 +103,7 @@ extension BeanStore {
                 try? session.setActive(true)
                 #endif
                 #if os(macOS)
-                if source == .mic, settings.liveTranscribe, asrAvailable {
+                if source == .mic, settings.wantsLiveCaptions, asrAvailable {
                     do { microphone = try MacMicrophoneCapture() }
                     catch {
                         captionNote = String(localized: "实时字幕未能启动，录音继续，结束后会完整转写。")
@@ -175,29 +175,48 @@ extension BeanStore {
     #if os(macOS)
     func beginLocalCaptions(_ sink: MacMicrophoneCapture.Sink, maximumSeconds: Int = 12) {
         let session = UUID()
+        macCaptionTask?.cancel()
         macCaptionSession = session
+        liveProvisional = nil
         let server = settings.llamaServerPath, selection = settings.localASRModel
+        let streaming = selection == .qwen
         liveNote = String(localized: "正在准备本机字幕模型，录音已开始…")
         macCaptionTask = Task { [weak self] in
             await QwenASR.shared.warmUp(serverPath: server, selection: selection)
             if let self, self.macCaptionSession == session, !Task.isCancelled {
-                self.liveNote = String(localized: "在听，停顿后会显示字幕…")
+                self.liveNote = streaming ? String(localized: "在听，字幕会随说话更新…") : String(localized: "在听，停顿后会显示字幕…")
             }
             while !Task.isCancelled {
                 guard let self, self.macCaptionSession == session else { break }
-                guard let chunk = sink.takeChunk(final: self.recState == .paused, maximumSeconds: maximumSeconds) else {
-                    do { try await Task.sleep(for: .milliseconds(350)) } catch { break }
+                let update = streaming ? sink.takeCaptionUpdate(final: self.recState == .paused, maximumSeconds: maximumSeconds) : nil
+                let chunk = streaming ? update?.chunk : sink.takeChunk(final: self.recState == .paused, maximumSeconds: maximumSeconds)
+                if let update, self.liveProvisional?.start != update.chunk.start { self.liveProvisional = nil }
+                guard let chunk else {
+                    do { try await Task.sleep(for: .milliseconds(streaming ? 100 : 350)) } catch { break }
                     continue
                 }
-                guard Self.hasSpeech(chunk.samples) else { continue }
+                guard update?.committed == false || Self.hasSpeech(chunk.samples) else {
+                    if update?.committed == true { self.liveProvisional = nil }
+                    continue
+                }
                 self.liveNote = String(localized: "正在本机识别这一句…")
                 do {
                     let text = try await QwenASR.shared.transcribe(samples: chunk.samples, serverPath: server, selection: selection)
                     guard !Task.isCancelled, self.macCaptionSession == session else { break }
-                    if !text.isEmpty, !Self.isFiller(text) {
-                        self.liveSegments.append(Segment(start: chunk.start, text: self.applyVocabulary(text)))
+                    if let update, !sink.captionIsCurrent(update) {
+                        self.liveProvisional = nil
+                        continue
                     }
-                    self.liveNote = String(localized: "在听，停顿后会显示字幕…")
+                    if update?.committed != false { self.liveProvisional = nil }
+                    if !text.isEmpty, !Self.isFiller(text) {
+                        let segment = Segment(start: chunk.start, text: self.applyVocabulary(text))
+                        if update?.committed == false {
+                            if self.liveProvisional?.text != segment.text { self.liveProvisional = segment }
+                        } else {
+                            self.liveSegments.append(segment)
+                        }
+                    }
+                    self.liveNote = streaming ? String(localized: "在听，字幕会随说话更新…") : String(localized: "在听，停顿后会显示字幕…")
                 } catch {
                     guard !Task.isCancelled, self.macCaptionSession == session else { break }
                     self.liveNote = String(localized: "实时字幕识别失败，录音继续，结束后会重新转写。")
@@ -205,7 +224,9 @@ extension BeanStore {
                     do { try await Task.sleep(for: .seconds(2)) } catch { break }
                 }
             }
-            await QwenASR.shared.stopIfIdle()
+            if self?.macCaptionSession == nil || self?.macCaptionSession == session {
+                await QwenASR.shared.stopIfIdle()
+            }
         }
     }
     #endif
@@ -241,6 +262,7 @@ extension BeanStore {
         microphone?.stop()
         macMicrophone = nil
         macCaptionSession = nil
+        liveProvisional = nil
         macCaptionTask?.cancel()
         macCaptionTask = nil
         let capturedMicURL = microphone?.url ?? recorder?.url

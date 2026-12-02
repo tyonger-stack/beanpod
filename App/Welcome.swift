@@ -3,6 +3,8 @@ import CoreBluetooth
 import CoreGraphics
 import SwiftUI
 import UserNotifications
+import Speech
+import IOKit.hid
 
 /// 上手引导（设计稿 design/ui/ui_onboarding.png）：第一次打开时出现，左边步骤栏、右边一步一页。
 /// 欢迎 → 连接录音豆 → 转写模型 → 整理纪要的模型 → 权限 → 更多功能。每一步都能跳过，
@@ -241,6 +243,12 @@ struct WelcomeView: View {
                             Button("取消") { job.cancel() }.disabled(job.state == .verifying)
                         }
                     }
+                } else if settings.localASRModel == .qwen, QwenModelInstall.shared.tier != nil {
+                    ProgressView(value: QwenModelInstall.shared.progress)
+                    Text(QwenModelInstall.shared.note).font(.caption)
+                } else if settings.localASRModel == .qwen, QwenDraftModels.installed(QwenASR.selectedTier) == nil {
+                    Button("下载 Qwen3-ASR \(QwenASR.selectedTier.rawValue) 和配套草稿") { store.downloadASRModel() }.buttonStyle(.glass)
+                    if let message = QwenModelInstall.shared.error { Text(message).font(.caption) }
                 } else if !QwenASR.modelInstalled(selection: settings.localASRModel) {
                     Button("下载（\(settings.localASRModel.asrSize)）") { store.downloadASRModel() }.buttonStyle(.glass)
                 } else if !store.asrAvailable {
@@ -274,7 +282,7 @@ struct WelcomeView: View {
         VStack(alignment: .leading, spacing: 0) {
             heading(String(localized: "密盒助手需要的权限"), String(localized: "每一项都写了用来做什么。没开的点「去打开」，会直接跳到系统设置里对应的地方；开好回来这里会自动变成已开。"))
             VStack(spacing: 0) {
-                ForEach(Array(Permissions.Kind.allCases.enumerated()), id: \.element) { i, k in
+                ForEach(Array(Permissions.onboardingKinds.enumerated()), id: \.element) { i, k in
                     if i > 0 { Divider().padding(.leading, 62) }
                     row(icon: k.icon, title: k.name, detail: k.use, ok: perms.granted(k)) {
                         Button("去打开") { perms.request(k, dictation: dictation) }.buttonStyle(.glass)
@@ -371,13 +379,16 @@ struct WelcomeView: View {
 @MainActor @Observable
 final class Permissions {
     enum Kind: CaseIterable {
-        case bluetooth, microphone, screen, accessibility, notifications
+        case bluetooth, microphone, screen, accessibility, inputMonitoring, speech, localNetwork, notifications
         var name: String {
             switch self {
             case .bluetooth: String(localized: "蓝牙")
             case .microphone: String(localized: "麦克风")
             case .screen: String(localized: "屏幕与系统录音")
             case .accessibility: String(localized: "辅助功能")
+            case .inputMonitoring: String(localized: "输入监控")
+            case .speech: String(localized: "语音识别")
+            case .localNetwork: String(localized: "本地网络")
             case .notifications: String(localized: "通知")
             }
         }
@@ -387,6 +398,9 @@ final class Permissions {
             case .microphone: String(localized: "用 Mac 自己录音")
             case .screen: String(localized: "录会议软件、视频里的电脑声音")
             case .accessibility: String(localized: "语音输入时把文字打进别的软件")
+            case .inputMonitoring: String(localized: "使用小米遥控器的返回键；不使用遥控器时无需开启")
+            case .speech: String(localized: "仅在转写引擎选择「系统识别」时需要；本机模型和云端识别不需要")
+            case .localNetwork: String(localized: "连接局域网密盒或你设置的本地模型网关；系统会在首次连接时询问")
             case .notifications: String(localized: "录音整理好了、密盒连上了告诉你")
             }
         }
@@ -396,6 +410,9 @@ final class Permissions {
             case .microphone: "mic"
             case .screen: "display"
             case .accessibility: "accessibility"
+            case .inputMonitoring: "keyboard"
+            case .speech: "waveform"
+            case .localNetwork: "network"
             case .notifications: "bell"
             }
         }
@@ -407,17 +424,55 @@ final class Permissions {
             case .microphone: anchor = "Privacy_Microphone"
             case .screen: anchor = "Privacy_ScreenCapture"
             case .accessibility: anchor = "Privacy_Accessibility"
+            case .inputMonitoring: anchor = "Privacy_ListenEvent"
+            case .speech: anchor = "Privacy_SpeechRecognition"
+            case .localNetwork: anchor = "Privacy_LocalNetwork"
             case .notifications: return URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")
             }
             return URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)")
         }
     }
 
+    static let onboardingKinds: [Kind] = [.bluetooth, .microphone, .screen, .accessibility, .notifications]
+
     private var state: [Kind: Bool] = [:]
     private var notificationsAsked = false
 
+    func statusText(_ k: Kind) -> String {
+        if granted(k) { return String(localized: "已允许") }
+        switch k {
+        case .bluetooth:
+            switch CBManager.authorization {
+            case .notDetermined: return String(localized: "尚未请求")
+            case .restricted: return String(localized: "受系统限制")
+            default: break
+            }
+        case .microphone:
+            switch AVCaptureDevice.authorizationStatus(for: .audio) {
+            case .notDetermined: return String(localized: "尚未请求")
+            case .restricted: return String(localized: "受系统限制")
+            default: break
+            }
+        case .speech:
+            switch SFSpeechRecognizer.authorizationStatus() {
+            case .notDetermined: return String(localized: "尚未请求")
+            case .restricted: return String(localized: "受系统限制")
+            default: break
+            }
+        case .inputMonitoring:
+            if IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeUnknown {
+                return String(localized: "尚未请求")
+            }
+        case .notifications:
+            if !notificationsAsked { return String(localized: "尚未请求") }
+        case .localNetwork: return String(localized: "在系统设置中查看")
+        case .screen, .accessibility: break
+        }
+        return String(localized: "未允许")
+    }
+
     func granted(_ k: Kind) -> Bool { state[k] ?? false }
-    var missing: [Kind] { Kind.allCases.filter { !granted($0) } }
+    var missing: [Kind] { Self.onboardingKinds.filter { !granted($0) } }
     /// 蓝牙是必须的，其它看用不用得上
     var essentialOK: Bool { granted(.bluetooth) }
 
@@ -426,6 +481,8 @@ final class Permissions {
         state[.microphone] = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         state[.screen] = CGPreflightScreenCaptureAccess()
         state[.accessibility] = AXIsProcessTrusted()
+        state[.inputMonitoring] = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted
+        state[.speech] = SFSpeechRecognizer.authorizationStatus() == .authorized
         Task {
             let s = await UNUserNotificationCenter.current().notificationSettings()
             state[.notifications] = s.authorizationStatus == .authorized || s.authorizationStatus == .provisional
@@ -437,7 +494,18 @@ final class Permissions {
     func request(_ k: Kind, dictation: Dictation) {
         switch k {
         case .microphone where AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined:
-            AVCaptureDevice.requestAccess(for: .audio) { _ in Task { @MainActor in self.refresh() } }
+            Task { @MainActor in
+                _ = await AVCaptureDevice.requestAccess(for: .audio)
+                refresh()
+            }
+        case .speech where SFSpeechRecognizer.authorizationStatus() == .notDetermined:
+            Task { @MainActor in
+                _ = await Transcriber.requestAuthorization()
+                refresh()
+            }
+        case .inputMonitoring where IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeUnknown:
+            _ = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
+            refresh()
         case .screen:
             if !CGRequestScreenCaptureAccess(), let url = k.settingsURL { NSWorkspace.shared.open(url) }
         case .accessibility:

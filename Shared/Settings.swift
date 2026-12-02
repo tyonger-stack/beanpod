@@ -45,7 +45,7 @@ final class AppSettings {
         }
         var asrName: String {
             switch self {
-            case .qwen: "Qwen3-ASR 0.6B"
+            case .qwen: "Qwen3-ASR"
             case .gemma: "Gemma 4 E2B BF16"
             case .paraformer: "Paraformer Q8"
             case .nano: "Fun-ASR-Nano-2512"
@@ -53,7 +53,7 @@ final class AppSettings {
         }
         var asrSize: String {
             switch self {
-            case .qwen: String(localized: "约 1 GB")
+            case .qwen: String(localized: "0.6B 约 1.3 GB；1.7B 约 3.3 GB（含草稿模型）")
             case .gemma: String(localized: "约 10.3 GB")
             case .paraformer: String(localized: "约 237 MB")
             case .nano: String(localized: "约 1.27 GB")
@@ -106,6 +106,19 @@ final class AppSettings {
         }
     }
 
+    nonisolated enum TranscriptAssist: String, CaseIterable, Identifiable, Sendable {
+        case off, local, analysis
+        var id: String { rawValue }
+        var name: String {
+            switch self {
+            case .off: String(localized: "关闭转写纠错")
+            case .local: String(localized: "仅本机纠错")
+            case .analysis: String(localized: "跟随整理模型")
+            }
+        }
+    }
+    var transcriptAssist: TranscriptAssist { didSet { save("transcriptAssist", transcriptAssist.rawValue) } }
+
     var analysisMode: AnalysisMode { didSet { save("analysisMode", analysisMode.rawValue) } }
     var appearance: Appearance { didSet { save("appearance", appearance.rawValue) } }
     var profession: Profession { didSet { save("profession", profession.rawValue) } }
@@ -126,9 +139,19 @@ final class AppSettings {
     var liveFontSize: Double { didSet { save("liveFontSize", liveFontSize) } }
     /// 语音输入：按住右 Option 说话，松开把文字打进当前 App。
     var dictationEnabled: Bool { didSet { save("dictationEnabled", dictationEnabled) } }
+    var dictationRealtimeEnabled: Bool { didSet { save("dictationRealtimeEnabled", dictationRealtimeEnabled) } }
+    var qwenDraftEnabled: Bool { didSet { save("qwenDraftEnabled", qwenDraftEnabled) } }
+    var qwenASRTier: String { didSet { save("qwenASRTier", qwenASRTier) } }
     /// 语音输入时用分析模型把口语理顺。更通顺，但要多等几秒。
     /// 按住哪个键说话。存的是按键码，默认右 Option（61）。
     var dictationKey: Int { didSet { save("dictationKey", dictationKey) } }
+    var dictationPrompt: String {
+        didSet {
+            let bounded = DictationTidy.boundedPrompt(dictationPrompt)
+            if dictationPrompt != bounded { dictationPrompt = bounded }
+            save("dictationPrompt", bounded)
+        }
+    }
     var dictationPolish: Bool { didSet { save("dictationPolish", dictationPolish) } }
     /// 语音输入说的话，同时记进侧栏的「语音输入」（默认开）。不进录音列表。
     var dictationSave: Bool { didSet { save("dictationSave", dictationSave) } }
@@ -146,6 +169,8 @@ final class AppSettings {
     var llmKey: String { didSet { Keychain.set(llmKey, for: "llmKey") } }
 
     /// 翻译：译成什么语言、默认用哪种风格、自定义风格的提示词、外语素材导入后要不要自动翻译。
+    var wantsLiveCaptions: Bool { liveTranscribe || (liveTranscriptAssist && transcriptAssist != .off) }
+    var liveTranscriptAssist: Bool { didSet { save("liveTranscriptAssist", liveTranscriptAssist) } }
     var translateTo: String { didSet { save("translateTo", translateTo) } }
     var translateStyle: TranslateStyle { didSet { save("translateStyle", translateStyle.rawValue) } }
     var translatePrompt: String { didSet { save("translatePrompt", translatePrompt) } }
@@ -206,6 +231,7 @@ final class AppSettings {
         let d = UserDefaults.standard
         localASRModel = LocalASRModel(rawValue: d.string(forKey: "localASRModel") ?? "") ?? .qwen
         localAnalysisModel = LocalModel(rawValue: d.string(forKey: "localAnalysisModel") ?? "") ?? .qwen
+        transcriptAssist = TranscriptAssist(rawValue: d.string(forKey: "transcriptAssist") ?? "") ?? .off
         analysisMode = AnalysisMode(rawValue: d.string(forKey: "analysisMode") ?? "") ?? .auto
         #if os(macOS)
         appearance = Appearance(rawValue: d.string(forKey: "appearance") ?? "") ?? .dark
@@ -230,6 +256,13 @@ final class AppSettings {
             return VocabEntry(wrong: w, right: r)
         }
         dictationEnabled = d.object(forKey: "dictationEnabled") as? Bool ?? false
+        dictationRealtimeEnabled = d.object(forKey: "dictationRealtimeEnabled") as? Bool
+            ?? d.object(forKey: "dictationVoxtEnabled") as? Bool ?? true
+        qwenDraftEnabled = d.object(forKey: "qwenDraftEnabled") as? Bool
+            ?? d.object(forKey: "dictationVoxtDraft") as? Bool ?? true
+        let storedTier = d.string(forKey: "qwenASRTier") ?? "auto"
+        qwenASRTier = ["auto", "0.6B", "1.7B"].contains(storedTier) ? storedTier : "auto"
+        dictationPrompt = DictationTidy.boundedPrompt(d.string(forKey: "dictationPrompt") ?? "")
         dictationPolish = d.object(forKey: "dictationPolish") as? Bool ?? false
         dictationSave = d.object(forKey: "dictationSave") as? Bool ?? true
         dictationAudioDays = d.object(forKey: "dictationAudioDays") as? Int ?? 30
@@ -239,6 +272,7 @@ final class AppSettings {
         llmBaseURL = d.string(forKey: "llmBaseURL") ?? ""
         llmModel = d.string(forKey: "llmModel") ?? ""
         llmKey = Keychain.migrate("llmKey")
+        liveTranscriptAssist = d.object(forKey: "liveTranscriptAssist") as? Bool ?? false
         translateTo = d.string(forKey: "translateTo") ?? "简体中文"
         translateStyle = TranslateStyle(rawValue: d.string(forKey: "translateStyle") ?? "") ?? .general
         translatePrompt = d.string(forKey: "translatePrompt") ?? ""
@@ -256,6 +290,18 @@ final class AppSettings {
         miBoxLLMKey = Keychain.migrate("miBoxLLMKey")
         llamaServerPath = d.string(forKey: "llamaServerPath") ?? ""
         exportFolder = d.string(forKey: "exportFolder") ?? ""
+        d.set(dictationRealtimeEnabled, forKey: "dictationRealtimeEnabled")
+        d.set(qwenDraftEnabled, forKey: "qwenDraftEnabled")
+        d.set(qwenASRTier, forKey: "qwenASRTier")
+        #if os(macOS)
+        if d.object(forKey: "asrUsesSGLang") as? Bool == true {
+            engine = .qwen
+            localASRModel = .qwen
+            d.set(false, forKey: "asrUsesSGLang")
+            d.set(engine.rawValue, forKey: "engine")
+            d.set(localASRModel.rawValue, forKey: "localASRModel")
+        }
+        #endif
     }
 
     private func save(_ key: String, _ value: Any) { UserDefaults.standard.set(value, forKey: key) }

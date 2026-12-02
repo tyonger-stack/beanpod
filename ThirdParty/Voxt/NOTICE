@@ -1,0 +1,11 @@
+Includes modified Swift adaptations of the realtime transcription client,
+transcript assembly, and supervised runtime launch from Voxt.
+
+VoxtNew
+Copyright 2026 ActNow (https://actnow.dev) and the SGLang-Omni Team.
+VoxtNew derives from Auralink (https://github.com/hehehai/Auralink) at
+commit 748cf55, licensed for VoxtNew under the Apache License 2.0.
+
+Upstream: https://github.com/sgl-project/sglang-omni/tree/f494d63a5d2651e25454d67ba7f402039c5e8cfa/Voxt
+Upstream files: internal/omni/live.go, live_result.go, process.go, and policy.go.
+License: Apache License, Version 2.0. See LICENSE.
