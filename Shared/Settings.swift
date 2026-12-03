@@ -68,6 +68,7 @@ final class AppSettings {
         var analysisSize: String { self == .qwen ? String(localized: "约 2.5 GB") : String(localized: "约 10.3 GB") }
     }
 
+    var speakerDiarizationEnabled: Bool { didSet { save("qwenSpeakerDiarization", speakerDiarizationEnabled) } }
     var localASRModel: LocalASRModel { didSet { save("localASRModel", localASRModel.rawValue) } }
     var localAnalysisModel: LocalModel { didSet { save("localAnalysisModel", localAnalysisModel.rawValue) } }
 
@@ -229,6 +230,7 @@ final class AppSettings {
 
     init() {
         let d = UserDefaults.standard
+        speakerDiarizationEnabled = d.bool(forKey: "qwenSpeakerDiarization")
         localASRModel = LocalASRModel(rawValue: d.string(forKey: "localASRModel") ?? "") ?? .qwen
         localAnalysisModel = LocalModel(rawValue: d.string(forKey: "localAnalysisModel") ?? "") ?? .qwen
         transcriptAssist = TranscriptAssist(rawValue: d.string(forKey: "transcriptAssist") ?? "") ?? .off

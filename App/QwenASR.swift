@@ -238,11 +238,43 @@ actor QwenASR {
         return parts.joined()
     }
 
-    func transcribe(_ url: URL, serverPath: String, selection: AppSettings.LocalASRModel = .qwen, progress: @Sendable @escaping (Double) -> Void) async throws -> [Segment] {
+    func transcribe(_ url: URL, serverPath: String, selection: AppSettings.LocalASRModel = .qwen, diarize: Bool = false, progress: @Sendable @escaping (Double) -> Void) async throws -> [Segment] {
         try await acquire()
         defer { release() }
         let backend = try await prepare(serverPath: serverPath, selection: selection)
         let samples = try Self.loadMono16k(url)
+        if diarize && selection == .qwen {
+            let windows = try await SpeakerDiarization.windows(wav: Self.wav(samples), duration: Double(samples.count) / 16000)
+            var out: [Segment] = []
+            for (i, window) in windows.enumerated() {
+                try Task.checkCancellation()
+                progress(Double(i) / Double(windows.count))
+                let start = max(0, Int(window.start * 16000))
+                let end = min(samples.count, Int(window.end * 16000))
+                guard end > start else { continue }
+                let turn = Array(samples[start..<end])
+                for chunk in Self.sentenceChunks(turn) {
+                    try Task.checkCancellation()
+                    let piece = Array(turn[chunk])
+                    guard BeanStore.hasSpeech(piece) else { continue }
+                    let text = try await recognize(Self.wav(piece), with: backend)
+                    if !text.isEmpty, !BeanStore.isFiller(text) {
+                        out.append(Segment(start: Double(start + chunk.lowerBound) / 16000, text: text, speaker: window.speaker))
+                    }
+                }
+            }
+            try Task.checkCancellation()
+            guard !out.isEmpty else { throw SpeakerDiarization.Failure.invalidOutput }
+            var speakerIDs: [Int: Int] = [:]
+            for i in out.indices {
+                if let speaker = out[i].speaker {
+                    if speakerIDs[speaker] == nil { speakerIDs[speaker] = speakerIDs.count }
+                    out[i].speaker = speakerIDs[speaker]
+                }
+            }
+            progress(1)
+            return out
+        }
         // 按停顿切成一句一句的，每句都有自己的时间，方便点着听、标说话人
         let chunks = Self.sentenceChunks(samples)
         var out: [Segment] = []

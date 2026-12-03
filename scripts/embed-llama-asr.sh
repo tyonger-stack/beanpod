@@ -17,3 +17,16 @@ for library in ggml ggml-base ggml-metal ggml-blas ggml-cpu ggml-rpc llama llama
     cp -Pp "$source_dir"/lib"$library".*.dylib "$dest/"
 done
 find "$dest" -type f \( -name '*.dylib' -o -name 'llama-server' \) -exec /usr/bin/codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" {} \;
+
+speaker_stage="$tmp/speaker-diarization"
+speaker_helpers="$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/speaker-diarization"
+speaker_resources="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/speaker-diarization"
+python3 "$SRCROOT/scripts/prepare-speaker-diarization.py" --platform macos-arm64 --destination "$speaker_stage"
+/usr/bin/codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$speaker_stage/lib/libonnxruntime.dylib"
+/usr/bin/codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$speaker_stage/bin/sherpa-onnx-offline-speaker-diarization"
+if [[ -d "$speaker_helpers" ]]; then
+    mv "$speaker_helpers" "$tmp/old-speaker-helpers"
+fi
+mkdir -p "$speaker_helpers" "$speaker_resources"
+mv "$speaker_stage/bin" "$speaker_stage/lib" "$speaker_helpers/"
+cp -Rp "$speaker_stage/camplus.onnx" "$speaker_stage/segmentation.onnx" "$speaker_stage/licenses" "$speaker_resources/"

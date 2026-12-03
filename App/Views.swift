@@ -1465,6 +1465,7 @@ struct RecordingDetail: View {
     let recording: Recording
     @State private var title = ""
     @State private var tab = 0
+    @State private var showSpeakerRelabel = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1479,6 +1480,16 @@ struct RecordingDetail: View {
                             MaterialVideoCard(recording: recording)
                         }
                         if let stage = store.stages[recording.id] { processing(stage) }
+                        if let job = store.speakerRelabelJobs[recording.id] {
+                            HStack(spacing: 10) {
+                                ProgressView().controlSize(.small)
+                                Text(job.phase == .cancelling ? "正在取消…" : job.phase == .preparing ? "正在准备音频…" : "正在本机重新区分说话人…")
+                                Spacer()
+                                Button("取消") { store.cancelSpeakerRelabel(recording.id) }
+                                    .disabled(job.phase == .cancelling)
+                            }
+                            .font(.callout).foregroundStyle(.secondary)
+                        }
                         if recording.transcript != nil {
                             switch tab {
                             case 0: NotesView(recording: recording)
@@ -1526,7 +1537,10 @@ struct RecordingDetail: View {
             }
         }
         .onAppear { title = recording.title ?? "" }
-        .onChange(of: recording.id) { _, _ in title = recording.title ?? "" }
+        .onChange(of: recording.id) { _, _ in title = recording.title ?? ""; showSpeakerRelabel = false }
+        .sheet(isPresented: $showSpeakerRelabel) {
+            SpeakerRelabelSheet(recording: recording)
+        }
         .onChange(of: recording.title) { _, value in
             if title.trimmingCharacters(in: .whitespacesAndNewlines) != (value ?? "") {
                 title = value ?? ""
@@ -1585,7 +1599,7 @@ struct RecordingDetail: View {
         HStack(spacing: 4) {
             if recording.downloaded, recording.transcript != nil {
                 IconTool("arrow.triangle.2.circlepath", help: String(localized: "重新整理纪要")) { store.process(recording.id) }
-                    .disabled(store.stages[recording.id] != nil)
+                    .disabled(store.stages[recording.id] != nil || store.speakerRelabelJobs[recording.id] != nil)
             }
             if recording.downloaded {
                 IconMenu("square.and.arrow.up", help: String(localized: "导出")) {
@@ -1609,6 +1623,8 @@ struct RecordingDetail: View {
                     Divider()
                     Button("重新整理纪要") { store.process(recording.id) }.disabled(recording.transcript == nil)
                     Button("重新转写") { store.process(recording.id, retranscribe: true) }.disabled(recording.textOnly)
+                    Button("重新区分说话人…") { showSpeakerRelabel = true }
+                        .disabled(!store.canRelabelSpeakers(recording))
                     Button(store.settings.asrConfig == nil ? "交给云端重转（先在设置里配好云端转写）" : "交给云端重转") {
                         store.process(recording.id, retranscribe: true, cloud: true)
                     }
@@ -1630,7 +1646,7 @@ struct RecordingDetail: View {
                     if recording.origin == nil { Button("在访达中显示音频") { store.reveal(recording.id) } }
                     if let url = FeishuSync.shared.link(for: recording.id) { Button("在飞书妙记里打开") { NSWorkspace.shared.open(url) } }
                 }
-                .disabled(store.stages[recording.id] != nil)
+                .disabled(store.stages[recording.id] != nil || store.speakerRelabelJobs[recording.id] != nil)
             }
             IconMenu("trash", help: String(localized: "删除"), danger: true) {
                 if recording.downloaded { Button("移到最近删除") { store.trashWithUndo([recording.id]) } }

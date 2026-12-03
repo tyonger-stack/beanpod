@@ -793,6 +793,9 @@ private struct ModelsPane: View {
                     }
                     if settings.localASRModel == .qwen {
                         QwenModelSettings()
+                        Toggle("录完后区分说话人", isOn: $settings.speakerDiarizationEnabled)
+                        Text("用本机模型在录完后按说话人分段。开启自动处理后适用于新录音和导入的音频，也可以手动重新转写。")
+                            .font(.caption).foregroundStyle(.secondary)
                     } else {
                     line(String(localized: "模型文件")) {
                         downloadView(store.asrJob, ready: QwenASR.modelInstalled(selection: settings.localASRModel),

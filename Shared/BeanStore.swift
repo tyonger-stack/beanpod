@@ -234,13 +234,13 @@ final class BeanStore {
         var detail = ""
         var action: Action?
         enum Action: Equatable {
-            case settings, device, download(UInt32), process(UInt32), screenPermission, micPermission
+            case settings, device, download(UInt32), process(UInt32), retranscribe(UInt32), screenPermission, micPermission
             var label: String {
                 switch self {
                 case .settings: String(localized: "打开设置")
                 case .device: String(localized: "去设备页")
                 case .download: String(localized: "重新下载")
-                case .process: String(localized: "再试一次")
+                case .process, .retranscribe: String(localized: "再试一次")
                 case .screenPermission, .micPermission: String(localized: "打开系统设置")
                 }
             }
@@ -262,6 +262,7 @@ final class BeanStore {
         switch action {
         case .download(let id): download(id)
         case .process(let id): process(id)
+        case .retranscribe(let id): process(id, retranscribe: true)
         #if os(macOS)
         case .screenPermission:
             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
@@ -305,6 +306,11 @@ final class BeanStore {
     @ObservationIgnored var workQueue: [UInt32] = []
     /// 要重新转写的录音：旧文字稿留到新的转出来为止
     @ObservationIgnored var retranscribing: Set<UInt32> = []
+    @ObservationIgnored var speakerDiarizationSources: [UInt32: Recording] = [:]
+    #if os(macOS)
+    var speakerRelabelJobs: [UInt32: SpeakerRelabel.Job] = [:]
+    @ObservationIgnored var speakerRelabelTasks: [UInt32: Task<Void, Never>] = [:]
+    #endif
     /// 这几条重新转写时走云端（录音页「交给云端重转」），不管平时用哪个引擎。
     @ObservationIgnored var viaCloud: Set<UInt32> = []
 
@@ -1163,6 +1169,19 @@ final class BeanStore {
         let data = try? JSONEncoder().encode(recordings.filter(\.downloaded))
         try? data?.write(to: libraryURL, options: .atomic)
     }
+
+    #if os(macOS)
+    func commitSpeakerRelabel(_ id: UInt32, snapshot: SpeakerRelabel.Snapshot, result: SpeakerRelabel.Result) throws {
+        guard let index = recordings.firstIndex(where: { $0.id == id && $0.downloaded }) else {
+            throw SpeakerRelabel.Failure.stale
+        }
+        var updated = recordings
+        updated[index] = try result.applying(to: updated[index], matching: snapshot)
+        let data = try JSONEncoder().encode(updated.filter(\.downloaded))
+        try data.write(to: libraryURL, options: .atomic)
+        recordings = updated
+    }
+    #endif
 
     func rename(_ id: UInt32, to title: String) {
         guard let i = recordings.firstIndex(where: { $0.id == id }) else { return }

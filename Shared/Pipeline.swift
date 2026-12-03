@@ -69,7 +69,24 @@ extension BeanStore {
 
     /// 转写并整理一条录音。已有文字稿时只重新整理。
     func process(_ id: UInt32, retranscribe: Bool = false, cloud: Bool = false) {
-        guard recordings.contains(where: { $0.id == id && $0.downloaded }), stages[id] == nil else { return }
+        guard let recording = recordings.first(where: { $0.id == id && $0.downloaded }), stages[id] == nil else { return }
+        #if os(macOS)
+        guard speakerRelabelJobs[id] == nil else { return }
+        let hasTranscript = !(recording.transcript ?? "").isEmpty
+        if !cloud, settings.engine == .qwen, settings.localASRModel == .qwen,
+           settings.speakerDiarizationEnabled, retranscribe || !hasTranscript {
+            if hasTranscript || !recording.segments.isEmpty || !recording.speakers.isEmpty {
+                let alert = NSAlert()
+                alert.messageText = "重新转写并区分说话人？"
+                alert.informativeText = "完成后将替换这条录音的文字稿、说话人标记和名称。失败或取消时保留原内容。"
+                alert.addButton(withTitle: "重新转写")
+                alert.addButton(withTitle: "取消")
+                guard alert.runModal() == .alertFirstButtonReturn, stages[id] == nil,
+                      speakerRelabelJobs[id] == nil else { return }
+            }
+            speakerDiarizationSources[id] = recording
+        }
+        #endif
         // 重新转写：旧文字稿先留着，新的转出来了再换；转失败了旧的还在
         if retranscribe { retranscribing.insert(id) }
         if cloud { viaCloud.insert(id) }
@@ -83,6 +100,7 @@ extension BeanStore {
                     await self.run(next)
                     self.retranscribing.remove(next)
                     self.viaCloud.remove(next)
+                    self.speakerDiarizationSources.removeValue(forKey: next)
                     self.stages[next] = nil
                     self.announceDone(next)
                     // 外语素材：整理完顺手译成目标语言
@@ -148,6 +166,13 @@ extension BeanStore {
 
     private func index(_ id: UInt32) -> Int? { recordings.firstIndex { $0.id == id } }
 
+    private func checkSpeakerDiarizationSource(_ source: Recording, against recording: Recording) throws {
+        guard source.segments == recording.segments, source.transcript == recording.transcript,
+              source.speakers == recording.speakers else {
+            throw ASRError.startFailed("转写期间文字稿或说话人已被编辑，已保留您的修改。")
+        }
+    }
+
     private func run(_ id: UInt32) async {
         guard let rec = recordings.first(where: { $0.id == id }) else { return }
 
@@ -157,15 +182,19 @@ extension BeanStore {
         let assist = AppSettings.TranscriptAssist.off
         #endif
 
-        let needsASR = (rec.transcript ?? "").isEmpty || retranscribing.contains(id)
+        let source = speakerDiarizationSources[id]
+        let diarize = source != nil
+        let needsASR = diarize || (rec.transcript ?? "").isEmpty || retranscribing.contains(id)
         // 1. 转写
         if needsASR {
             stages[id] = .transcribing(0)
             do {
                 let segments: [Segment], engine: String
+                if let source { try checkSpeakerDiarizationSource(source, against: rec) }
+                let asrEngine = diarize ? .qwen : settings.engine
                 refreshASRAvailability()
-                let useMiBox = settings.engine == .miBox && !viaCloud.contains(id)
-                if useMiBox || viaCloud.contains(id) || (settings.engine == .cloud && settings.asrConfig != nil) {
+                let useMiBox = asrEngine == .miBox && !viaCloud.contains(id)
+                if useMiBox || viaCloud.contains(id) || (asrEngine == .cloud && settings.asrConfig != nil) {
                     guard let asr = useMiBox ? settings.miBoxASRConfig : settings.asrConfig else {
                         if useMiBox { throw MiBoxError.transcriptionNotConfigured }
                         throw CloudASRError.badURL
@@ -178,23 +207,36 @@ extension BeanStore {
                     }
                     let service = useMiBox ? String(localized: "密盒") : String(localized: "云端")
                     engine = "\(service) · \(asr.model)"
-                } else if settings.engine == .qwen, asrAvailable || settings.localASRModel.funASR != nil {
-                    let selection = settings.localASRModel
+                } else if asrEngine == .qwen, diarize || asrAvailable || settings.localASRModel.funASR != nil {
+                    let selection = diarize ? .qwen : settings.localASRModel
                     if selection.funASR != nil, !asrAvailable {
                         throw ASRError.startFailed(localASRReadinessHint ?? String(localized: "本机转写程序还没准备好。"))
                     }
-                    segments = try await QwenASR.shared.transcribe(wavURL(id), serverPath: settings.llamaServerPath, selection: selection) { fraction in
+                    let progress: @Sendable (Double) -> Void = { fraction in
                         Task { @MainActor [weak self] in
                             if case .transcribing = self?.stages[id] { self?.stages[id] = .transcribing(fraction) }
                         }
                     }
+                    #if os(macOS)
+                    segments = try await QwenASR.shared.transcribe(wavURL(id), serverPath: settings.llamaServerPath,
+                                                                 selection: selection, diarize: diarize, progress: progress)
+                    #else
+                    segments = try await QwenASR.shared.transcribe(wavURL(id), serverPath: settings.llamaServerPath,
+                                                                 selection: selection, progress: progress)
+                    #endif
                     engine = selection.asrName
                 } else {
                     let text = try await Transcriber.transcribe(wavURL(id), language: settings.language)
                     segments = text.isEmpty ? [] : [Segment(start: 0, text: text)]
                     engine = "系统语音识别"
                 }
+                try Task.checkCancellation()
                 guard let i = index(id) else { return }
+                if let source {
+                    try checkSpeakerDiarizationSource(source, against: recordings[i])
+                    let count = (segments.compactMap(\.speaker).max() ?? -1) + 1
+                    recordings[i].speakers = (0..<count).map { String(localized: "说话人 \($0 + 1)") }
+                }
                 recordings[i].segments = segments.map { segment in
                     var value = segment
                     if assist == .off { value.text = applyVocabulary(value.text) }
@@ -208,7 +250,7 @@ extension BeanStore {
                 let kept = !(rec.transcript ?? "").isEmpty
                 problem = Problem(title: String(localized: "「\(rec.displayTitle)」没转写出来"),
                                   detail: error.localizedDescription + (kept ? String(localized: "\n原来的文字稿和纪要都留着没动，可以再试一次。") : String(localized: "\n录音本身没问题，可以再试一次。")),
-                                  action: .process(id))
+                                  action: diarize && kept ? .retranscribe(id) : .process(id))
                 return
             }
         }
