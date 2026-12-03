@@ -1,6 +1,66 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "录音库文件坏了": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The recording library file is damaged"
+          }
+        }
+      }
+    },
+    "录音库文件解不开，已经改名备份成 %@，原文件还在录音库文件夹里。音频文件没有动，备份里能找回原来的记录。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The recording library file could not be read. It was renamed to %@ as a backup, and the original is still in the library folder. Your audio files were not touched, and the backup still holds the original records."
+          }
+        }
+      }
+    },
+    "录音库没存上": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The recording library could not be saved"
+          }
+        }
+      }
+    },
+    "改动没能写进录音库文件：%@\n磁盘满了或者文件被别的程序占着的时候会出现。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your change could not be written to the library file: %@\nThis happens when the disk is full or another app is holding the file."
+          }
+        }
+      }
+    },
+    "没能恢复": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not restore"
+          }
+        }
+      }
+    },
+    "有 %lld 个文件没挪回去（%@）。原件还在「最近删除」里，可以再试一次。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld file(s) could not be moved back (%@). The originals are still in Recently Deleted, so you can try again."
+          }
+        }
+      }
+    },
     "没有插入，已复制，按 ⌘V 粘贴": {
       "localizations": {
         "en": {

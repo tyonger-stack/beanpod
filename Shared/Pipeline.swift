@@ -647,10 +647,16 @@ extension BeanStore {
         guard panel.runModal() == .OK, let folder = panel.url else { return }
         settings.exportFolder = folder.path
         var written = 0
+        var used = Set<String>()
         for r in items {
             let day = r.date.map { $0.formatted(.iso8601.year().month().day()) + " " } ?? ""
-            let safe = (day + r.displayTitle).map { "/:\\?%*|\"<>".contains($0) ? "-" : $0 }
-            let url = folder.appendingPathComponent(String(safe) + ".md")
+            let safe = String((day + r.displayTitle).map { "/:\\?%*|\"<>".contains($0) ? "-" : $0 }).trimmingCharacters(in: .whitespaces)
+            guard !safe.isEmpty else { continue }
+            // 没起标题时标题会退化成「M月d日 HH:mm」，同一分钟开始的两条录音必然同名；重名就加序号，别把前一份盖掉
+            var name = safe, n = 2
+            while used.contains(name) { name = safe + " (" + String(n) + ")"; n += 1 }
+            used.insert(name)
+            let url = folder.appendingPathComponent(name + ".md")
             if (try? markdown(r).write(to: url, atomically: true, encoding: .utf8)) != nil { written += 1 }
         }
         toast("checkmark.circle.fill", String(localized: "已导出 \(written) 个文件到「\(folder.lastPathComponent)」"))

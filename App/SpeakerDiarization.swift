@@ -75,6 +75,8 @@ nonisolated enum SpeakerDiarization {
     static func parse(_ output: String, duration: Double, mergeSilenceGaps: Bool = true,
                       expectedCount: Int32? = nil) throws -> [Window] {
         guard duration.isFinite, duration > 0 else { throw Failure.invalidOutput }
+        // sherpa 的末段常常越过音频末尾几十毫秒（实测最多 0.083 秒），下面本来就会截到 duration，校验别先把它挡掉
+        let tolerance = 0.5
         var rows: [(start: Double, end: Double, label: String)] = []
         for line in output.split(whereSeparator: \.isNewline) {
             let fields = line.split(whereSeparator: \.isWhitespace)
@@ -83,7 +85,7 @@ nonisolated enum SpeakerDiarization {
                   let label = Int(fields[3].dropFirst(8)), label >= 0,
                   let start = Double(fields[0]), let end = Double(fields[2]),
                   start.isFinite, end.isFinite, start >= 0, end > start,
-                  start < duration, end <= duration + 0.05 else { throw Failure.invalidOutput }
+                  start < duration, end <= duration + tolerance else { throw Failure.invalidOutput }
             rows.append((start, min(end, duration), String(fields[3])))
         }
         guard !rows.isEmpty else { throw Failure.invalidOutput }
