@@ -92,12 +92,30 @@ extension BeanStore {
             let entry = trash[k]
             let fm = FileManager.default
             let src = trashFolder.appendingPathComponent(entry.folder, isDirectory: true)
+            var failed: [String] = []
             for name in entry.files {
-                let to = folder.appendingPathComponent(name)
-                // 这期间又从录音豆下载过同一条：用回删掉前的那份（同一段录音），新下的那份让位
-                if fm.fileExists(atPath: to.path) { try? fm.removeItem(at: to) }
-                do { try fm.moveItem(at: src.appendingPathComponent(name), to: to) }
-                catch { addLog("恢复文件失败 \(name)：\(error.localizedDescription)") }
+                let from = src.appendingPathComponent(name), to = folder.appendingPathComponent(name)
+                guard fm.fileExists(atPath: from.path) else { continue }
+                // 目标已经有文件（这期间又从录音豆下载过同一条）：先把旧的挪到一边备着，别先删，挪回来了再丢它
+                var aside: URL?
+                if fm.fileExists(atPath: to.path) {
+                    let backup = src.appendingPathComponent(name + ".replaced")
+                    if (try? fm.moveItem(at: to, to: backup)) != nil { aside = backup }
+                }
+                do {
+                    try fm.moveItem(at: from, to: to)
+                    if let aside { try? fm.removeItem(at: aside) }
+                } catch {
+                    if let aside { try? fm.moveItem(at: aside, to: to) }
+                    failed.append(name)
+                    addLog("恢复文件失败 \(name)：\(error.localizedDescription)")
+                }
+            }
+            if !failed.isEmpty {
+                // 有一份没挪回去：原件留在最近删除里别删，用户还能再试一次
+                problem = Problem(title: String(localized: "没能恢复"),
+                                 detail: String(localized: "有 \(failed.count) 个文件没挪回去（\(failed.joined(separator: "、"))）。原件还在「最近删除」里，可以再试一次。"))
+                continue
             }
             try? fm.removeItem(at: src)
             var rec = entry.recording

@@ -231,7 +231,11 @@ extension BeanStore {
             let path = dir + "/" + name
             if FileManager.default.isExecutableFile(atPath: path) { return path }
         }
-        let found = await runTool("/bin/zsh", ["-lc", "command -v \(name)"]) { _ in }.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        // ~/.zshrc 里任何 echo 都会混进输出里，只认最后一行；工具名放进环境变量，不拼进 shell 命令
+        let out = await runTool("/bin/zsh", ["-lc", "command -v \"$BEANPOD_TOOL_NAME\""],
+                                env: ["BEANPOD_TOOL_NAME": name]) { _ in }.output
+        let lines = out.split(whereSeparator: \.isNewline).map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard let found = lines.last(where: { !$0.isEmpty }) else { return nil }
         return found.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: found) ? found : nil
     }
 

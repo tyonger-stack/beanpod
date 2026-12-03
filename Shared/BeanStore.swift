@@ -1156,8 +1156,23 @@ final class BeanStore {
     private var libraryURL: URL { folder.appendingPathComponent("library.json") }
 
     private func loadLibrary() {
-        guard let data = try? Data(contentsOf: libraryURL),
-              var list = try? JSONDecoder().decode([Recording].self, from: data) else { return }
+        // 没有这个文件是第一次用，正常；解不开才是坏了
+        guard let data = try? Data(contentsOf: libraryURL) else { return }
+        guard var list = try? JSONDecoder().decode([Recording].self, from: data) else {
+            // 别把整库悄悄变成空的：坏文件改名留着，界面告诉用户它在哪
+            let f = DateFormatter()
+            f.dateFormat = "yyyyMMdd-HHmmss"
+            let backup = folder.appendingPathComponent("library.json.corrupt-" + f.string(from: .now))
+            do {
+                try FileManager.default.moveItem(at: libraryURL, to: backup)
+                addLog("录音库文件解不开，改名备份成 \(backup.lastPathComponent)")
+            } catch {
+                addLog("录音库文件解不开，备份也失败：\(error.localizedDescription)")
+            }
+            problem = Problem(title: String(localized: "录音库文件坏了"),
+                             detail: String(localized: "录音库文件解不开，已经改名备份成 \(backup.lastPathComponent)，原文件还在录音库文件夹里。音频文件没有动，备份里能找回原来的记录。"))
+            return
+        }
         let missing = list.filter { !$0.textOnly && !FileManager.default.fileExists(atPath: wavURL($0.id).path) }
         if !missing.isEmpty { addLog("记录里有 \(missing.count) 条录音的音频文件不在了：\(missing.map(\.id))") }
         list.removeAll { !$0.textOnly && !FileManager.default.fileExists(atPath: wavURL($0.id).path) }
@@ -1166,8 +1181,14 @@ final class BeanStore {
     }
 
     func saveLibrary() {
-        let data = try? JSONEncoder().encode(recordings.filter(\.downloaded))
-        try? data?.write(to: libraryURL, options: .atomic)
+        do {
+            let data = try JSONEncoder().encode(recordings.filter(\.downloaded))
+            try data.write(to: libraryURL, options: .atomic)
+        } catch {
+            addLog("录音库没存上：\(error.localizedDescription)")
+            problem = Problem(title: String(localized: "录音库没存上"),
+                             detail: String(localized: "改动没能写进录音库文件：\(error.localizedDescription)\n磁盘满了或者文件被别的程序占着的时候会出现。"))
+        }
     }
 
     #if os(macOS)

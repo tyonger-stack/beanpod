@@ -363,11 +363,35 @@ func respond(_ conn: NWConnection, requestLine: String, body: Data) {
 var args = Array(CommandLine.arguments.dropFirst())
 func flag(_ name: String) -> Bool { if let i = args.firstIndex(of: name) { args.remove(at: i); return true }; return false }
 func option(_ name: String) -> String? {
-    guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
+    guard let i = args.firstIndex(of: name) else { return nil }
+    guard i + 1 < args.count else { args.remove(at: i); return nil }
     let v = args[i + 1]; args.removeSubrange(i...(i + 1)); return v
 }
 
+/// 各子命令自己的用法。`--help` / `-h` 打这个，退出码 0。
+let usages: [String: String] = [
+    "mcp": "用法：beanpod mcp\n  作为 MCP 服务运行（stdio），给 Claude、OpenClaw、Grok 等 agent 用",
+    "serve": "用法：beanpod serve [--port 8791]\n  作为 MCP 服务运行（HTTP），地址是 http://127.0.0.1:8791/mcp",
+    "search": "用法：beanpod search [关键词] [--from 日期] [--to 日期] [--scene 场景] [--person 人物] [--tag 话题] [--limit N]",
+    "show": "用法：beanpod show <id> [--transcript]",
+    "todos": "用法：beanpod todos [--all]",
+    "topics": "用法：beanpod topics",
+    "add-note": "用法：beanpod add-note 标题 < 文本",
+    "add-audio": "用法：beanpod add-audio <文件路径>",
+]
+
+/// 剩下的参数里带横线的都是写错的选项，别拿去当文件名或搜索词。
+func rejectUnknownOption() {
+    guard let bad = args.first(where: { $0.hasPrefix("-") }) else { return }
+    print("不认识的选项：\(bad)")
+    exit(1)
+}
+
 let command = args.isEmpty ? "help" : args.removeFirst()
+if let usage = usages[command], args.contains(where: { $0 == "--help" || $0 == "-h" }) {
+    print(usage)
+    exit(0)
+}
 switch command {
 case "mcp": runMCP()
 case "serve": runHTTP(port: option("--port").flatMap(UInt16.init) ?? 8791)
@@ -377,17 +401,22 @@ case "search":
     q.from = option("--from").flatMap { parseDay($0, endOfDay: false) }
     q.to = option("--to").flatMap { parseDay($0, endOfDay: true) }
     if let n = option("--limit").flatMap(Int.init) { q.limit = n }
+    rejectUnknownOption()
     q.text = args.joined(separator: " ")
     print(search(q))
 case "show":
     let t = flag("--transcript")
-    print(args.first.flatMap(Int.init).map { show($0, transcript: t) } ?? "用法：beanpod show <id> [--transcript]")
+    rejectUnknownOption()
+    print(args.first.flatMap(Int.init).map { show($0, transcript: t) } ?? usages["show"]!)
 case "todos": print(todos(all: flag("--all")))
 case "topics": print(topics())
 case "add-note":
+    rejectUnknownOption()
     let text = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
     print(addNote(title: args.joined(separator: " ").isEmpty ? "未命名" : args.joined(separator: " "), text: text))
-case "add-audio": print(args.first.map(addAudio) ?? "用法：beanpod add-audio <文件路径>")
+case "add-audio":
+    rejectUnknownOption()
+    print(args.first.map(addAudio) ?? usages["add-audio"]!)
 default:
     print("""
     beanpod：让别的工具读写密盒助手
