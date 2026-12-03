@@ -6,10 +6,34 @@ final class MacMicrophoneCapture {
     let sink: Sink
     private let engine = AVAudioEngine()
 
-    init() throws {
+    private enum ProcessingError: LocalizedError {
+        case unavailable
+        var errorDescription: String? {
+            String(localized: "麦克风语音处理未能启动。请更换输入设备，或在设置 → 语音输入中将麦克风处理改为原声后重试。")
+        }
+    }
+
+    init(processing: AppSettings.MicrophoneProcessing, captions: Bool) throws {
         url = FileManager.default.temporaryDirectory.appendingPathComponent("beanpod-mic-\(UUID().uuidString).wav")
-        let format = engine.inputNode.outputFormat(forBus: 0)
-        sink = try Sink(url: url, format: format)
+        let input = engine.inputNode
+        if processing != .raw {
+            do { try input.setVoiceProcessingEnabled(true) }
+            catch { throw ProcessingError.unavailable }
+            input.isVoiceProcessingBypassed = false
+            input.isVoiceProcessingAGCEnabled = processing == .speechWithGain
+            input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+            guard input.isVoiceProcessingEnabled, !input.isVoiceProcessingBypassed,
+                  input.isVoiceProcessingAGCEnabled == (processing == .speechWithGain) else {
+                throw ProcessingError.unavailable
+            }
+        }
+        let hardwareFormat = input.outputFormat(forBus: 0)
+        guard hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0,
+              let format = AVAudioFormat(commonFormat: .pcmFormatFloat32,
+                  sampleRate: hardwareFormat.sampleRate, channels: 1, interleaved: false) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        sink = try Sink(url: url, format: format, captions: captions)
         // AVAudioEngine calls this on its audio thread.
         engine.inputNode.installTap(onBus: 0, bufferSize: 4096, format: format) { @Sendable [sink] buffer, _ in
             sink.ingest(buffer)
@@ -38,6 +62,7 @@ final class MacMicrophoneCapture {
         private var file: AVAudioFile?
         private let converter: AVAudioConverter
         private let outputFormat: AVAudioFormat
+        private let captions: Bool
         private var samples: [Float] = []
         private var firstSample = 0
         private var captionRevision = 0
@@ -52,7 +77,8 @@ final class MacMicrophoneCapture {
         var currentLevel: Float { lock.withLock { level } }
         var captureError: String? { lock.withLock { failure } }
 
-        init(url: URL, format: AVAudioFormat) throws {
+        init(url: URL, format: AVAudioFormat, captions: Bool = true) throws {
+            self.captions = captions
             guard format.sampleRate > 0, format.channelCount > 0,
                   let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false),
                   let converter = AVAudioConverter(from: format, to: mono) else {
@@ -114,7 +140,7 @@ final class MacMicrophoneCapture {
             guard !incoming.isEmpty else { return }
             let rms = sqrt(incoming.reduce(Float(0)) { $0 + $1 * $1 } / Float(incoming.count))
             level = max(0.02, min(1, (20 * log10(max(rms, 0.00001)) + 50) / 45))
-            guard enabled else { return }
+            guard enabled, captions else { return }
             samples.append(contentsOf: incoming)
             let overflow = samples.count - 24 * 16000
             if overflow > 0 {
@@ -181,7 +207,7 @@ final class MacMicrophoneCapture {
         }
 
         /// Start with half a second of speech and revise after each 0.6 seconds of new audio.
-        func takeCaptionUpdate(final: Bool = false, maximumSeconds: Int = 12, firstWindowSamples: Int = 8000, strideSamples: Int = 9600) -> CaptionUpdate? {
+        func takeCaptionUpdate(final: Bool = false, maximumSeconds: Int = 12, firstWindowSamples: Int = 8000, strideSamples: Int = 9600, requireRawSpeech: Bool = true) -> CaptionUpdate? {
             let limit = maximumSeconds * 16000
             let snapshot: (Int, Int, Int?, [Float])? = lock.withLock {
                 guard samples.count >= (final ? 4800 : firstWindowSamples) else { return nil }
@@ -194,7 +220,7 @@ final class MacMicrophoneCapture {
             let end = start + window.count
             if cut == nil {
                 if let previousEnd, end - previousEnd < strideSamples { return nil }
-                guard BeanStore.hasSpeech(window) else { return nil }
+                guard !requireRawSpeech || BeanStore.hasSpeech(window) else { return nil }
             }
             return lock.withLock {
                 guard firstSample == start, captionRevision == revision, previewEnd == previousEnd else { return nil }

@@ -68,6 +68,20 @@ final class AppSettings {
         var analysisSize: String { self == .qwen ? String(localized: "约 2.5 GB") : String(localized: "约 10.3 GB") }
     }
 
+    nonisolated enum MicrophoneProcessing: String, CaseIterable, Identifiable, Sendable {
+        case raw, speech, speechWithGain
+        var id: String { rawValue }
+        var name: String {
+            switch self {
+            case .raw: String(localized: "原声（不启用应用语音处理）")
+            case .speech: String(localized: "降噪与回声消除")
+            case .speechWithGain: String(localized: "降噪、回声消除与自动增益")
+            }
+        }
+    }
+    var voxtAudioProcessing: Bool { didSet { save("voxtAudioProcessing", voxtAudioProcessing) } }
+    var microphoneProcessing: MicrophoneProcessing { didSet { save("microphoneProcessing", microphoneProcessing.rawValue) } }
+
     var speakerDiarizationEnabled: Bool { didSet { save("qwenSpeakerDiarization", speakerDiarizationEnabled) } }
     var localASRModel: LocalASRModel { didSet { save("localASRModel", localASRModel.rawValue) } }
     var localAnalysisModel: LocalModel { didSet { save("localAnalysisModel", localAnalysisModel.rawValue) } }
@@ -230,6 +244,8 @@ final class AppSettings {
 
     init() {
         let d = UserDefaults.standard
+        voxtAudioProcessing = d.bool(forKey: "voxtAudioProcessing")
+        microphoneProcessing = MicrophoneProcessing(rawValue: d.string(forKey: "microphoneProcessing") ?? "") ?? .speechWithGain
         speakerDiarizationEnabled = d.bool(forKey: "qwenSpeakerDiarization")
         localASRModel = LocalASRModel(rawValue: d.string(forKey: "localASRModel") ?? "") ?? .qwen
         localAnalysisModel = LocalModel(rawValue: d.string(forKey: "localAnalysisModel") ?? "") ?? .qwen

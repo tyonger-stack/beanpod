@@ -103,14 +103,16 @@ extension BeanStore {
                 try? session.setActive(true)
                 #endif
                 #if os(macOS)
-                if source == .mic, settings.wantsLiveCaptions, asrAvailable {
-                    do { microphone = try MacMicrophoneCapture() }
-                    catch {
-                        captionNote = String(localized: "实时字幕未能启动，录音继续，结束后会完整转写。")
-                        addLog("麦克风字幕启动失败：\(error.localizedDescription)")
-                    }
+                do { microphone = try MacMicrophoneCapture(processing: settings.microphoneProcessing,
+                    captions: source == .mic && settings.wantsLiveCaptions && asrAvailable) }
+                catch {
+                    await tap?.stop()
+                    if let url = tap?.url { try? FileManager.default.removeItem(at: url) }
+                    problem = Problem(title: String(localized: "麦克风没有开始录音"), detail: error.localizedDescription)
+                    addLog("麦克风启动失败：\(error.localizedDescription)")
+                    return
                 }
-                let needsRecorder = microphone == nil
+                let needsRecorder = false
                 #else
                 let needsRecorder = true
                 #endif
@@ -139,7 +141,9 @@ extension BeanStore {
             liveNote = captionNote
             #if os(macOS)
             macMicrophone = microphone
-            if let microphone { beginLocalCaptions(microphone.sink) }
+            if let microphone, source == .mic, settings.wantsLiveCaptions, asrAvailable {
+                beginLocalCaptions(microphone.sink)
+            }
             #endif
             addLog("开始用\(Self.thisDevice)录音：\(source.name)")
             macMeter?.cancel()
@@ -180,6 +184,7 @@ extension BeanStore {
         liveProvisional = nil
         let server = settings.llamaServerPath, selection = settings.localASRModel
         let streaming = selection == .qwen
+        let audioProcessor = settings.voxtAudioProcessing ? VoxtAudioProcessing.Windows() : nil
         liveNote = String(localized: "正在准备本机字幕模型，录音已开始…")
         macCaptionTask = Task { [weak self] in
             await QwenASR.shared.warmUp(serverPath: server, selection: selection)
@@ -188,20 +193,21 @@ extension BeanStore {
             }
             while !Task.isCancelled {
                 guard let self, self.macCaptionSession == session else { break }
-                let update = streaming ? sink.takeCaptionUpdate(final: self.recState == .paused, maximumSeconds: maximumSeconds) : nil
+                let update = streaming ? sink.takeCaptionUpdate(final: self.recState == .paused, maximumSeconds: maximumSeconds, requireRawSpeech: audioProcessor == nil) : nil
                 let chunk = streaming ? update?.chunk : sink.takeChunk(final: self.recState == .paused, maximumSeconds: maximumSeconds)
                 if let update, self.liveProvisional?.start != update.chunk.start { self.liveProvisional = nil }
                 guard let chunk else {
                     do { try await Task.sleep(for: .milliseconds(streaming ? 100 : 350)) } catch { break }
                     continue
                 }
-                guard update?.committed == false || Self.hasSpeech(chunk.samples) else {
+                let asrSamples = audioProcessor?.process(chunk.samples, start: Int((chunk.start * 16000).rounded())) ?? chunk.samples
+                guard (audioProcessor == nil && update?.committed == false) || Self.hasSpeech(asrSamples) else {
                     if update?.committed == true { self.liveProvisional = nil }
                     continue
                 }
                 self.liveNote = String(localized: "正在本机识别这一句…")
                 do {
-                    let text = try await QwenASR.shared.transcribe(samples: chunk.samples, serverPath: server, selection: selection)
+                    let text = try await QwenASR.shared.transcribe(samples: asrSamples, serverPath: server, selection: selection)
                     guard !Task.isCancelled, self.macCaptionSession == session else { break }
                     if let update, !sink.captionIsCurrent(update) {
                         self.liveProvisional = nil

@@ -28,6 +28,7 @@ final class Dictation {
         let trialSeconds: Double?
         let insertion: DictationInsertionTarget?
         let realtime: Bool
+        let voxtAudioProcessing: Bool
     }
     @ObservationIgnored private var activeSession: Session?
     @ObservationIgnored private var cancelled = false
@@ -144,7 +145,7 @@ final class Dictation {
         let session = Session(source: source, key: store.settings.dictationKey, model: store.settings.localASRModel,
                               serverPath: store.settings.llamaServerPath, dryRun: dryRun, trialSeconds: trialSeconds,
                               insertion: dryRun ? nil : DictationInsertionTarget.capture(),
-                              realtime: realtime)
+                              realtime: realtime, voxtAudioProcessing: store.settings.voxtAudioProcessing)
         activeSession = session
         store.dictationCaptureID = session.id
         holding = true
@@ -204,7 +205,7 @@ final class Dictation {
                     guard isCurrent(session), holding, !cancelled else { await abandonMac(store, session: session); return }
                 }
                 if source.usesMic {
-                    microphone = try MacMicrophoneCapture()
+                    microphone = try MacMicrophoneCapture(processing: store.settings.microphoneProcessing, captions: session.realtime)
                 }
                 guard isCurrent(session), holding, !cancelled else { await abandonMac(store, session: session); return }
                 listening(session)
@@ -241,7 +242,7 @@ final class Dictation {
 
     private func streamDictation(_ session: Session, sink: MacMicrophoneCapture.Sink) async {
         do {
-            let stream = QwenDictationStream(serverPath: session.serverPath)
+            let stream = QwenDictationStream(serverPath: session.serverPath, optimizeAudio: session.voxtAudioProcessing)
             realtimeStream = stream
             try await stream.open { [weak self] text in
                 guard let self, isCurrent(session), holding, !cancelled else { return }
@@ -376,10 +377,16 @@ final class Dictation {
                 if let stream = realtimeStream {
                     text = try await stream.finish(samples: samples)
                 } else {
-                    text = try await QwenASR.shared.transcribe(samples: samples, serverPath: session.serverPath, selection: selection)
+                    let asrSamples = session.voxtAudioProcessing ? try await VoxtAudioProcessing.fileAsync(samples) : samples
+                    try Task.checkCancellation()
+                    guard isCurrent(session), !cancelled else { return }
+                    text = try await QwenASR.shared.transcribe(samples: asrSamples, serverPath: session.serverPath, selection: selection)
                 }
             } else {
-                text = try await QwenASR.shared.transcribe(samples: samples, serverPath: session.serverPath, selection: selection)
+                let asrSamples = session.voxtAudioProcessing ? try await VoxtAudioProcessing.fileAsync(samples) : samples
+                try Task.checkCancellation()
+                guard isCurrent(session), !cancelled else { return }
+                text = try await QwenASR.shared.transcribe(samples: asrSamples, serverPath: session.serverPath, selection: selection)
             }
             try await deliver(text, recognizedBy: recognizedBy, samples: samples, store: store, session: session)
         } catch {

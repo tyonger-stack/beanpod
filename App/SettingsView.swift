@@ -485,6 +485,24 @@ private struct DictationPane: View {
                 }
             }
 
+            SettingsGroup(String(localized: "Mac 麦克风处理"), footer: String(localized: "适用于 Mac 麦克风的录音、混合录音和语音输入，下次录音生效。系统将降噪与回声消除一起启用，效果取决于设备与播放路径，不保证消除其他应用的声音；系统音频轨、密盒和小米遥控器不做此处理。录制音乐或保留环境声时请选择原声。")) {
+                SettingRow(icon: "waveform", title: String(localized: "麦克风处理")) {
+                    Picker("麦克风处理", selection: $settings.microphoneProcessing) {
+                        ForEach(AppSettings.MicrophoneProcessing.allCases) { mode in
+                            Text(mode.name).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                }
+            }
+
+            SettingsGroup(String(localized: "Voxt 转写音频优化"), footer: String(localized: "仅处理送给识别器的音频，保留录音和时间轴。适用于语音输入、实时字幕及所有录音转写。默认关闭；开启后会叠加在系统麦克风处理之后，若已使用系统自动增益，建议将麦克风处理改为降噪与回声消除。实时会话下次开始生效；超过 5 分钟的录音使用连续流式增益以限制内存占用。")) {
+                SettingRow(icon: "waveform.path", title: String(localized: "80 Hz 高通、语音增益与限幅")) {
+                    Toggle("Voxt 转写音频优化", isOn: $settings.voxtAudioProcessing)
+                        .labelsHidden().toggleStyle(.switch)
+                }
+            }
+
             SettingsGroup(String(localized: "本机实时转录"), footer: String(localized: "使用应用内的 llama.cpp 和 Qwen3-ASR，音频在本机处理。选用 Mac 麦克风时实时显示识别文字，其他音源在松开快捷键后识别。")) {
                 SettingRow(icon: "waveform", title: String(localized: "说话时显示文字")) {
                     Toggle("说话时显示文字", isOn: $settings.dictationRealtimeEnabled)
