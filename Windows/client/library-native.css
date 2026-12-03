@@ -116,7 +116,7 @@ main .workspace{display:grid;grid-template-columns:368px minmax(0,1fr);min-heigh
 .workspace .detail-tabs button[aria-pressed=false]{background:transparent;box-shadow:none}
 
 .workspace .player-dock .recording-transport{display:flex;align-items:center;gap:12px;padding:10px;background:var(--warm50);border:1px solid var(--line);border-radius:14px;box-shadow:0 2px 7px #00000008}
-.workspace .recording-transport #play-toggle{display:grid;place-items:center;flex:0 0 40px;width:40px;height:40px;border:0;border-radius:50%;background:var(--rose);color:white;box-shadow:0 4px 12px #f6386530}
+.workspace .recording-transport #play-toggle{display:grid;place-items:center;flex:0 0 40px;width:40px;height:40px;padding:0;border:0;border-radius:50%;background:var(--rose);color:white;box-shadow:0 4px 12px #f6386530}
 .workspace .recording-transport #play-toggle svg{width:22px;height:22px}
 .workspace .recording-transport #skip-back,.workspace .recording-transport #skip-forward{padding:0;flex:0 0 24px;width:24px;height:28px;border:0;background:none;color:var(--muted)}
 .workspace .recording-transport #skip-back svg,.workspace .recording-transport #skip-forward svg{width:24px;height:28px}
@@ -158,6 +158,7 @@ main .workspace{display:grid;grid-template-columns:368px minmax(0,1fr);min-heigh
 .workspace #sentence-loop-count{font-size:11px;color:var(--rose)}
 .workspace #segment-list{display:flex;flex-direction:column;gap:12px}
 .workspace #segment-list .transcript-sentence{position:relative;display:grid;grid-template-columns:46px minmax(0,1fr);gap:12px;padding:4px 0;border:0;border-radius:6px;margin:0;background:transparent;align-items:start}
+.workspace #segment-list .transcript-sentence.playing{background:color-mix(in srgb,var(--rose) 7%,transparent)}
 .workspace #segment-list .transcript-sentence:hover{background:var(--warm50)}
 .workspace #segment-list .sentence-time{font-size:12px;font-variant-numeric:tabular-nums;background:transparent;color:var(--rose);border:0;padding:1px 0;min-height:22px;justify-self:start}
 .workspace .sentence-body{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:14px;align-items:start;min-width:0;padding-right:22px}

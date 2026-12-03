@@ -81,3 +81,32 @@ test('analysis prompt carries selected language, profession and scene', async ()
   } });
   assert.equal(result.title, 'Meeting');
 });
+
+test('optional provider word times survive detailed transcription without inventing alignment', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'beanpod-words-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'audio.wav'); await writeFile(file, 'audio');
+  const words = [{ word: '那', start: 11.5, end: 11.8 }, { word: '现在', start: 13, end: 14 }];
+  const segment = { start: 11, end: 15, text: '那现在' };
+  const transcribe = payload => transcribeFile(file, { baseURL: 'http://127.0.0.1/v1', model: 'fixture' }, {
+    detailed: true, fetchImpl: async () => new Response(JSON.stringify({ text: segment.text, ...payload })),
+  });
+  assert.deepEqual((await transcribe({ segments: [segment], words })).segments[0].words, words);
+  assert.deepEqual((await transcribe({ segments: [{ ...segment, words }] })).segments[0].words, words);
+  assert.equal((await transcribe({ segments: [{ ...segment, words: [null] }] })).segments[0].words, undefined);
+});
+
+test('word timestamp request is restricted to the supported official Whisper endpoint', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'beanpod-word-request-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'audio.wav'); await writeFile(file, 'audio');
+  for (const [baseURL, model, timestamps, expected] of [
+    ['https://api.openai.com/v1', 'whisper-1', true, ['segment', 'word']],
+    ['https://other.example/v1', 'whisper-1', true, ['segment']],
+    ['https://api.openai.com/v1', 'custom', true, ['segment']],
+    ['https://api.openai.com/v1', 'whisper-1', false, []],
+  ]) await transcribeFile(file, { baseURL, model, timestamps }, { detailed: true, fetchImpl: async (_, options) => {
+    assert.deepEqual(options.body.getAll('timestamp_granularities[]'), expected);
+    return new Response(JSON.stringify({ text: 'hello' }));
+  } });
+});

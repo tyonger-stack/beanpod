@@ -5,12 +5,13 @@ import { mkdtemp, rename, rm, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 
-const converted = {
+export const converted = {
   '0.6B': [268252576, 'dfb15edd2040061fa0c03a14601ad90b57fa772795c93a39f2b1d9c595e5de7b'],
   '1.7B': [731510400, '0c92384caf22bc533fe1b911c2954638b5bfd332bf0c44b09f382915a8200349'],
 };
 
-async function validDraft(file, [bytes, sha256], signal) {
+export async function validDraft(file, [bytes, sha256], signal) {
+  signal?.throwIfAborted();
   if ((await stat(file).catch(() => null))?.size !== bytes) return false;
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(file, { signal })) hash.update(chunk);

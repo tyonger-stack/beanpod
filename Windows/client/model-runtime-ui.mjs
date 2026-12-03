@@ -1,4 +1,73 @@
 import { symbol } from './symbols.mjs';
+import { selectModel } from '../cloud/router.mjs';
+
+export function analysisRouteStatus(settings, runtime) {
+  const models = settings.models || {};
+  const state = (ok, zh, en) => ({ ok, label: [zh, en] });
+  function status(config) {
+    if (!config) return state(false, '还没选模型', 'No model selected');
+    if (config.provider) {
+      if (!config.executable || !config.modelPath) return state(false, '本机配置不完整', 'Local setup incomplete');
+      let inspected;
+      try { inspected = selectModel(models, 'analysis', 'local'); } catch {}
+      const checked = config.modelPath === inspected?.modelPath && config.executable === inspected?.executable ? runtime?.modelStatus?.analysisLocal : undefined;
+      if (!checked) return state(false, '文件待检查', 'Files not yet checked');
+      if (!checked.filesAvailable) return state(false, '模型或程序缺失', 'Model or runtime missing');
+      const tool = runtime.tools?.find(item => item.id === 'llama-completion');
+      if (!tool?.available || runtime.backendUsable === false) return state(false, '运行环境未就绪', 'Runtime not ready');
+      return state(true, '文件已就绪', 'Files ready');
+    }
+    if (!config.baseURL || !config.model?.trim()) return state(false, '服务配置不完整', 'Service setup incomplete');
+    let url;
+    try { url = new URL(config.baseURL); } catch { return state(false, '服务地址无效', 'Invalid service address'); }
+    if (!['https:', 'http:'].includes(url.protocol)) return state(false, '服务地址无效', 'Invalid service address');
+    const preset = settings.modelPresets?.find(item => item.baseURL === config.baseURL);
+    if (preset && !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) && !config.hasKey) return state(false, '缺少服务密钥', 'Service key missing');
+    return state(true, '已配置', 'Configured');
+  }
+  let route;
+  try { route = selectModel(models, 'analysis', settings.analysisMode || 'selected'); }
+  catch { return state(false, '还没选模型', 'No model selected'); }
+  const primary = status(route);
+  if (!route.fallback) return primary;
+  const fallback = status(route.fallback);
+  if (!primary.ok && fallback.ok) return { ...state(true, '本机备用已就绪', 'Local fallback ready'), warning: primary.label, fallbackOnly: true };
+  return { ...primary, ...(!fallback.ok ? { warning: fallback.label, fallbackWarning: true } : {}) };
+}
+
+export function asrRouteStatus(settings, runtime) {
+  const state = (ok, zh, en, configuredOnly = false) => ({ ok, label: [ok ? '已就绪' : '还差一步', ok ? 'Ready' : 'One more step'], detail: [zh, en], configuredOnly });
+  let config;
+  try { config = selectModel(settings.models || {}, 'asr', settings.asrMode || 'selected'); } catch {}
+  if (!config) return state(false, '还没选模型', 'No model selected');
+  if (config.provider === 'system') {
+    const recognizers = runtime?.systemRecognizers;
+    if (!recognizers) return state(false, '系统识别器待检查', 'System recognizer not yet checked');
+    const installed = recognizers.recognizers?.some(item => item.id === config.recognizerId);
+    return installed ? state(true, '已找到所选系统识别器，首次转写可能需要系统授权。', 'Selected system recognizer is installed; first use may require authorization.') : state(false, '未找到所选系统识别器，请重新检查并选择语言。', 'Selected system recognizer is unavailable; check again and choose a language.');
+  }
+  if (config.baseURL) {
+    try { if (!['http:', 'https:'].includes(new URL(config.baseURL).protocol)) throw new Error(); } catch { return state(false, '服务地址无效', 'Invalid service address'); }
+    if (!config.model?.trim()) return state(false, '服务配置不完整', 'Service setup incomplete');
+    const preset = settings.modelPresets?.find(item => item.baseURL === config.baseURL);
+    if (preset && !['127.0.0.1', 'localhost', '[::1]'].includes(new URL(config.baseURL).hostname) && !config.hasKey) return state(false, '缺少服务密钥', 'Service key missing');
+    return state(true, '服务已配置，尚未验证实际转写。', 'Service configured; actual transcription has not been verified.', true);
+  }
+  if (!runtime) return state(false, '文件待检查', 'Files not yet checked');
+  const effective = runtime.qwenASR?.effective;
+  if (config.provider === 'qwen-asr' && effective) {
+    if (effective.error) return state(false, effective.error, 'Selected model is incomplete. Check the model files below.');
+    if (!effective.runtimeAvailable) return state(false, '运行环境未就绪', 'Runtime not ready');
+    if (!effective.ready) return state(false, effective.error || '模型文件缺失', effective.error ? 'Selected model is incomplete. Check the model files below.' : 'Model files missing');
+    return state(true, '所选模型文件和运行程序已就绪。', 'Selected model files and runtime are ready.');
+  }
+  if (runtime.modelStatus?.asrLocal?.filesAvailable !== true) return state(false, '模型或程序缺失', 'Model or runtime missing');
+  return state(true, '模型文件和运行程序已就绪。', 'Model files and runtime are ready.');
+}
+
+export function supportsManagedQwen(platform, catalog = []) {
+  return platform === 'win32' && ['0.6B', '1.7B'].every(tier => catalog.some(model => model.id === `qwen3-asr-dflash-${tier}`));
+}
 
 export function installModelRuntimeUI({ api, getSettings, reload, getModelDownload, startModelDownload, cancelModelDownload }) {
   const $ = id => document.getElementById(id);
@@ -103,12 +172,31 @@ export function installModelRuntimeUI({ api, getSettings, reload, getModelDownlo
   }
   const providerChoices = [['qwen-asr', 'Qwen3-ASR'], ['gemma-asr', 'Gemma 4 E2B'], ['paraformer', 'Paraformer'], ['funasr-nano', 'Fun-ASR-Nano']];
   const downloads = { 'qwen-asr': 'qwen3-asr', 'gemma-asr': 'gemma4-asr', paraformer: 'paraformer', 'funasr-nano': 'funasr-nano', llama: 'qwen3-4b', 'gemma-text': 'gemma4-text' };
-  let candidate = getSettings().models?.asrLocal?.provider || 'qwen-asr';
+  let candidate = providerChoices.some(([value]) => value === getSettings().models?.asrLocal?.provider) ? getSettings().models.asrLocal.provider : 'qwen-asr';
   let analysisCandidate = getSettings().models?.analysisLocal?.family === 'gemma' ? 'gemma-text' : 'llama';
-  const asrEngines = segments([['local', '本机', 'Local'], ['system', '系统识别', 'System'], ['cloud', '云端', 'Cloud'], ['gateway', '高阶网关/密盒', 'Gateway / Mi Box']], value => save({ asrMode: value }), 'asr-engine-segments');
+  const asrEngines = segments([['local', '本机', 'Local'], ['system', '系统识别', 'System'], ['cloud', '云端', 'Cloud'], ['gateway', '高阶网关/密盒', 'Gateway / Mi Box']], async value => { await save({ asrMode: value }); await inspect(); }, 'asr-engine-segments');
   asrCard.querySelector('.runtime-card-heading').after(row(asrCard, '引擎', 'Engine', asrEngines));
+  const asrHelp = asrCard.querySelector(':scope > p');
+  asrCard.id = 'transcription-model-card';
+  const wave = asrCard.querySelector('.runtime-card-heading svg path');
+  if (wave) wave.setAttribute('d', 'M6 8.5' + wave.getAttribute('d').split('m4-1.5')[1]);
+  const asrReadiness = node('p'); asrReadiness.id = 'asr-readiness-detail';
+  asrEngines.parentElement.after(asrReadiness);
+  const correction = asrCard.querySelector('[data-preference="transcriptAssist"]').closest('label');
+  correction.className = 'runtime-row';
+  correction.firstChild.textContent = '';
+  correction.prepend(node('span', '转写后纠错', 'Correct after transcription'));
+  const correctionSelect = correction.querySelector('select');
+  for (const [value, zh, en] of [['off', '关闭转写纠错', 'Correction off'], ['local', '仅本机纠错', 'Local correction only'], ['analysis', '跟随整理模型', 'Follow analysis model']]) {
+    localized.set(correctionSelect.querySelector(`[value="${value}"]`), [zh, en]);
+  }
+  const correctionHint = correction.nextElementSibling;
+  correctionHint.dataset.noI18n = '';
+  localized.set(correctionHint, ['只纠正标点和明显识别错误，保留原文。仅本机模式不会回退到云端；跟随整理模型时，如配置了远程服务，只发送文字稿和相关纠错词库，不发送音频。', 'Corrects punctuation and clear recognition errors while preserving the original. Local-only mode never falls back to the cloud. Following the analysis model sends only text and relevant correction vocabulary to a configured remote service, never audio.']);
+  const liveRow = $('live-transcript-assist').closest('label'); liveRow.className = 'runtime-toggle-row';
+  asrEngines.parentElement.after(correction, liveRow, $('live-assist-help'), correctionHint);
   const localASR = node('div'); localASR.id = 'local-asr-options';
-  const modelSegments = segments(providerChoices, value => { candidate = value; render(getSettings()); }, 'local-asr-models');
+  const modelSegments = segments(providerChoices, async value => { candidate = value; verificationNote = ''; render(getSettings()); if (value === 'qwen-asr' && windowsDraft) { await save({ qwenASRTier: getSettings().qwenASRTier || 'auto' }); await inspect(true); } else if (runtime?.modelStatus?.[downloadID(value)]?.filesAvailable) { await api.selectDownloadedModel(downloadID(value)); await reload(); await inspect(true); } }, 'local-asr-models');
   row(localASR, '本机转写\n模型', 'Local ASR\nmodel', modelSegments);
   const speakerToggle = node('input'); speakerToggle.type = 'checkbox'; speakerToggle.id = 'qwen-speaker-diarization';
   const speakerRow = row(localASR, '录完后区分说话人', 'Identify speakers after recording', speakerToggle);
@@ -120,19 +208,61 @@ export function installModelRuntimeUI({ api, getSettings, reload, getModelDownlo
   };
   const speakerHint = node('p', '用本机模型在录完后按说话人分段。开启自动处理后适用于新录音和导入的音频，也可以手动重新转写。',
     'The local model groups speakers after recording. Turn on automatic processing for new recordings and imports, or retranscribe manually.');
+  speakerHint.classList.add('runtime-speaker-help');
   localASR.append(speakerHint);
-  const windowsDraft = api.platform === 'win32';
-  const draftToggle = node('input'); draftToggle.type = 'checkbox'; draftToggle.id = 'qwen-draft-enabled';
+  const windowsDraft = supportsManagedQwen(api.platform, getSettings().downloadableModels);
+  const draftToggle = node('input'); draftToggle.type = 'checkbox'; draftToggle.setAttribute('role', 'switch'); draftToggle.id = 'qwen-draft-enabled';
   const draftRow = row(localASR, 'DFlash 草稿模型加速', 'DFlash speculative decoding', draftToggle);
   draftToggle.setAttribute('aria-label', text('DFlash 草稿模型加速', 'DFlash speculative decoding'));
   accessibleNames.set(draftToggle, ['DFlash 草稿模型加速', 'DFlash speculative decoding']);
   draftToggle.onchange = async () => {
-    try { await save({ qwenDraftEnabled: draftToggle.checked }); }
+    try { await save({ qwenDraftEnabled: draftToggle.checked }); await inspect(true); }
     catch (error) { $('settings-status').textContent = error.message; render(getSettings()); }
   };
+  draftRow.classList.add('runtime-toggle-row');
+  speakerRow.classList.add('runtime-checkbox-row');
+  const qwenPanel = node('div'); qwenPanel.id = 'qwen-model-options';
+  const tierSelect = node('select'); tierSelect.id = 'qwen-asr-tier';
+  accessibleNames.set(tierSelect, ['Qwen3-ASR 模型规格', 'Qwen3-ASR model size']);
+  for (const [value, zh, en] of [['auto', '自动推荐', 'Automatic recommendation'], ['0.6B', '0.6B · 轻量', '0.6B · Lightweight'], ['1.7B', '1.7B · 更高精度', '1.7B · Higher accuracy']]) {
+    const option = node('option', zh, en); option.value = value; tierSelect.append(option);
+  }
+  tierSelect.onchange = async () => { verificationNote = ''; verificationFailed = false; try { await save({ qwenASRTier: tierSelect.value }); await inspect(true); } catch (error) { $('settings-status').textContent = error.message; render(getSettings()); } };
+  const qwenTitle = node('div', undefined, undefined, 'qwen-model-title');
+  const qwenIcon = node('span'); qwenIcon.innerHTML = symbol('cpu');
+  const qwenDescription = node('div'); qwenDescription.append(node('span', 'Qwen3-ASR'), node('p', '录音转写与语音输入共用模型和草稿设置。', 'Recording transcription and dictation share the model and draft settings.'));
+  qwenTitle.append(qwenIcon, qwenDescription, tierSelect); qwenPanel.append(qwenTitle);
+  const qwenRuntime = node('span', undefined, undefined, 'pill'); qwenRuntime.id = 'qwen-runtime-status';
+  row(qwenPanel, 'llama.cpp 运行程序', 'llama.cpp runtime', qwenRuntime);
+  const qwenTarget = node('span', undefined, undefined, 'pill'); qwenTarget.id = 'qwen-target-status';
+  const targetRow = row(qwenPanel, '', '', qwenTarget);
+  const qwenDraft = node('span', undefined, undefined, 'pill'); qwenDraft.id = 'qwen-matched-draft-status';
+  const matchedRow = row(qwenPanel, '', '', qwenDraft);
+  const currentModel = node('p'); currentModel.id = 'asr-current-model';
+  localASR.append(currentModel);
+  const fallbackHint = node('p'); fallbackHint.id = 'qwen-active-tier';
+  const draftHint = node('p'); draftHint.id = 'qwen-draft-help';
+  const qwenProgress = node('progress'); qwenProgress.id = 'qwen-model-progress'; qwenProgress.max = 1;
+  const qwenNote = node('p'); qwenNote.id = 'qwen-model-note'; qwenNote.setAttribute('role', 'status');
+  let verificationNote = '', verifying = false, verificationFailed = false, verificationTier;
+  const selectedTier = () => runtime?.qwenASR?.selectedTier || (getSettings().qwenASRTier !== 'auto' && getSettings().qwenASRTier) || runtime?.qwenASR?.recommendedTier;
+  const qwenDownload = button('下载主模型和匹配草稿', 'Download target and matching draft', async () => { verificationNote = ''; verificationFailed = false; await startModelDownload(`qwen3-asr-dflash-${selectedTier()}`); }, 'qwen-model-download');
+  const qwenVerify = button('校验整套模型', 'Verify complete model', async () => {
+    verificationTier = selectedTier(); verifying = true; verificationFailed = false; verificationNote = text('正在校验整套模型…', 'Verifying the complete model…'); render(getSettings());
+    try { await api.verifyQwenModel(selectedTier()); verificationNote = text('主模型与匹配草稿已通过校验。', 'Target and matching draft verified.'); }
+    catch (error) {
+      verificationFailed = true;
+      verificationNote = error.message.replace(/^Error invoking remote method 'models:verifyQwen': (?:Error: )?/u, '');
+    }
+    finally { verifying = false; await inspect(true); }
+  }, 'qwen-model-verify');
+  const qwenRecheck = button('重新检查', 'Check again', () => inspect(true), 'qwen-model-recheck');
+  const qwenCancel = button('取消下载', 'Cancel download', cancelModelDownload, 'qwen-model-cancel');
+  const qwenActions = node('div', undefined, undefined, 'runtime-inline'); qwenActions.append(qwenDownload, qwenVerify, qwenRecheck, qwenCancel);
+  qwenPanel.append(draftRow, fallbackHint, draftHint, qwenProgress, qwenActions, qwenNote);
   const draftInfo = node('p'); draftInfo.id = 'qwen-draft-profile'; localASR.append(draftInfo);
   function downloadID(provider) {
-    if (provider === 'qwen-asr' && windowsDraft && getSettings().qwenDraftEnabled !== false) return runtime?.draftProfile?.id;
+    if (provider === 'qwen-asr' && windowsDraft) return runtime?.qwenASR?.tiers?.[selectedTier()]?.id || runtime?.draftProfile?.id;
     return downloads[provider];
   }
   const localStatus = node('p'); localStatus.id = 'local-asr-model-status'; localStatus.setAttribute('role', 'status');
@@ -156,16 +286,17 @@ export function installModelRuntimeUI({ api, getSettings, reload, getModelDownlo
   const modelFile = node('div', undefined, undefined, 'runtime-inline');
   const asrManagement = node('details', undefined, undefined, 'runtime-model-management');
   asrManagement.id = 'local-asr-management';
-  asrManagement.append(node('summary', '管理…', 'Manage…'), actions, node('p', '查看模型不会更改当前转写模型。下载校验或启用成功后才会切换。', 'Browsing a model does not change the active model. It switches only after successful verification or activation.'));
+  asrManagement.append(node('summary', '管理…', 'Manage…'), actions, node('p', '选择已安装模型会切换转写模型；缺少文件时请先下载。手动选择模型文件可保留自定义配置。', 'Selecting an installed model switches transcription. Download missing files first. Choose model files manually to use a custom configuration.'));
   modelFile.classList.add('runtime-model-files');
   modelFile.append(localStatus, downloadControls('asr', 'asrLocal', () => candidate), asrManagement);
-  row(localASR, '模型文件', 'Model files', modelFile);
+  const modelFileRow = row(localASR, '模型文件', 'Model files', modelFile);
+  localASR.append(qwenPanel, speakerRow, speakerHint);
+  const qwenDetails = node('details', undefined, undefined, 'runtime-extra'); qwenDetails.id = 'qwen-advanced'; qwenDetails.append(node('summary', '高级模型管理', 'Advanced model management'), draftInfo);
   asrCard.append(localASR);
   const systemWrap = node('div'); systemWrap.id = 'runtime-system-options';
   systemCard.querySelector('h2')?.remove(); systemCard.classList.remove('model-card'); systemWrap.append(systemCard); asrCard.append(systemWrap);
   const asrService = asrCard.querySelector('.line'); asrCard.append(asrService);
   const asrTest = asrService.querySelector('[data-test-model]');
-  const asrHelp = asrCard.querySelector(':scope > p');
   const analysisHelp = analysisCard.querySelector(':scope > p');
   const cloudRetranscribe = node('span', '云端重转', 'Cloud retranscription');
   asrService.prepend(cloudRetranscribe);
@@ -173,7 +304,7 @@ export function installModelRuntimeUI({ api, getSettings, reload, getModelDownlo
   const retranscribeHint = node('p', '本机转得不准的录音，可以在录音页的「⋯」菜单里按需交给云端再转一遍。', 'When local transcription needs improvement, use the recording actions menu to transcribe it again with the cloud service.');
   asrCard.append(retranscribeHint);
   localASR.append(asrHelp);
-  const cloudHelp = node('p'); asrEngines.parentElement.after(cloudHelp);
+  const cloudHelp = node('p'); asrCard.insertBefore(cloudHelp, asrService);
 
   const analysisRoutes = segments([['cloudFirst', '云端优先', 'Cloud first'], ['cloud', '只用云端', 'Cloud only'], ['local', '只用本机', 'Local only'], ['gateway', '高阶网关/密盒', 'Gateway / Mi Box']], value => save({ analysisMode: value }), 'analysis-route-segments');
   const analysisService = analysisCard.querySelector('.line');
@@ -225,10 +356,10 @@ export function installModelRuntimeUI({ api, getSettings, reload, getModelDownlo
   const connectionTests = node('div', undefined, undefined, 'model-card');
   row(connectionTests, '转写服务', 'Transcription service', asrTest);
   row(connectionTests, '整理服务', 'Analysis service', analysisTest);
-  manualDetails.append(connectionTests);
+  manualDetails.append(qwenDetails, connectionTests);
   const downloadDetails = node('details', undefined, undefined, 'runtime-extra'); downloadDetails.id = 'model-download-options'; downloadDetails.append(node('summary', '模型下载与校验', 'Model downloads and verification'), downloadCard); root.append(downloadDetails);
-  let runtime, inspectedModels, inspectionRevision = 0;
-  const modelSignature = () => JSON.stringify([getSettings().models?.asrLocal, getSettings().models?.analysisLocal]);
+  let runtime, inspectedModels, requestedInspection, inspectionRevision = 0;
+  const modelSignature = () => JSON.stringify([getSettings().asrMode, getSettings().models?.asr, getSettings().models?.asrSystem, getSettings().models?.asrLocal, getSettings().models?.analysisLocal, getSettings().models?.analysis, getSettings().llamaAcceleration, getSettings().qwenASRTier, getSettings().qwenDraftEnabled]);
   function selectedConfig(settings, kind) {
     const mode = settings[`${kind}Mode`];
     if (mode === 'cloudFirst') return settings.models?.[kind+'Cloud'] || settings.models?.[kind+'Local'];
@@ -245,6 +376,7 @@ export function installModelRuntimeUI({ api, getSettings, reload, getModelDownlo
     return `${name} · ${status?.filesAvailable === true ? text('已下载', 'Downloaded') : status?.filesAvailable === false ? text('模型文件缺失', 'Model files missing') : text('文件待检查', 'Files not yet checked')}`;
   }
   function render(settings) {
+    if (runtime && requestedInspection !== modelSignature()) void inspect();
     for (const [element, labels] of localized) element.textContent = text(...labels);
     for (const [element, labels] of accessibleNames) element.setAttribute('aria-label', text(...labels));
     const asrConfig = selectedConfig(settings, 'asr');
@@ -274,25 +406,57 @@ export function installModelRuntimeUI({ api, getSettings, reload, getModelDownlo
     analysisService.hidden = analysisMode === 'local';
     asrService.querySelector('[data-model-kind]').textContent = settings.models?.[asrSlot] ? text('更改…', 'Change…') : text('设置…', 'Configure…');
     analysisService.querySelector('[data-model-kind]').textContent = settings.models?.[analysisSlot] ? text('更改…', 'Change…') : text('设置…', 'Configure…');
-    for (const kind of ['asr', 'analysis']) {
-      const config = selectedConfig(settings, kind);
-      const local = settings[`${kind}Mode`] === 'local' || settings[`${kind}Mode`] === 'selected' && config?.modelPath;
-      const checked = local && inspectedModels === modelSignature() ? runtime?.modelStatus?.[kind + 'Local'] : undefined;
-      $(`${kind}-status`).textContent = checked?.configured && checked.filesAvailable === false ? text('模型文件缺失', 'Model files missing') : config ? text('已配置', 'Configured') : text('还没选模型', 'No model selected');
-      if (checked?.filesAvailable) $(`${kind}-status`).textContent = text('文件已就绪', 'Files ready');
-      $(`${kind}-status`).classList.toggle('ok', checked?.filesAvailable === true);
-      $(`${kind}-summary`).textContent = config?.model || '';
-    }
+    const asrState = asrRouteStatus(settings, inspectedModels === modelSignature() ? runtime : undefined);
+    $('asr-status').textContent = text(...asrState.label);
+    $('asr-status').classList.toggle('ok', asrState.ok);
+    $('asr-status').title = text(...asrState.detail);
+    asrReadiness.textContent = text(...asrState.detail);
+    asrReadiness.hidden = asrState.ok && !asrState.configuredOnly;
     for (const [element, slot] of [[$('asr-summary'), asrSlot], [$('analysis-summary'), analysisSlot]]) {
       const config = settings.models?.[slot];
       const preset = slot.endsWith('Cloud') && settings.modelPresets?.find(value => value.baseURL === config?.baseURL);
       element.textContent = config ? [preset?.name, config.model].filter(Boolean).join(' · ') : text('还没设置', 'Not configured');
     }
+    currentModel.textContent = text('当前转写模型', 'Current transcription model') + ' · ' + (settings.models?.asrLocal?.model || text('还没选模型', 'No model selected'));
+    currentModel.hidden = settings.models?.asrLocal?.provider === candidate && !runtime?.qwenASR?.effective?.custom;
+    if (candidate === 'qwen-asr' && runtime?.qwenASR?.effective?.custom) currentModel.textContent = text('当前使用自定义模型', 'Using custom model') + ' · ' + (settings.models?.asrLocal?.model || 'Qwen3-ASR');
     localStatus.textContent = localDescription(settings, 'asrLocal', candidate);
+    const qwen = inspectedModels === modelSignature() ? runtime?.qwenASR : undefined;
+    const tier = qwen?.selectedTier || (settings.qwenASRTier !== 'auto' && settings.qwenASRTier) || qwen?.recommendedTier;
+    const bundle = qwen?.tiers?.[tier];
+    qwenPanel.hidden = !windowsDraft || candidate !== 'qwen-asr';
+    qwenDetails.hidden = !windowsDraft || candidate !== 'qwen-asr';
+    modelFileRow.hidden = windowsDraft && candidate === 'qwen-asr';
+    if (windowsDraft && candidate === 'qwen-asr') qwenDetails.append(asrManagement);
+    else modelFile.append(asrManagement);
+    tierSelect.value = settings.qwenASRTier || 'auto';
+    tierSelect.options[0].textContent = text('自动推荐', 'Automatic recommendation') + (qwen?.recommendedTier ? `（${qwen.recommendedTier}）` : text('（检查中）', ' (checking)'));
+    const pill = (element, ready, yes, no) => { element.classList.toggle('ok', ready === true); element.textContent = ready == null ? text('待检查', 'Not yet checked') : ready ? text(...yes) : text(...no); };
+    pill(qwenRuntime, qwen?.runtimeAvailable, qwen?.runtimeBundled ? ['应用内置', 'Bundled with app'] : ['已安装', 'Installed'], ['未找到，请重新安装应用', 'Not found; reinstall the app']);
+    pill(qwenTarget, bundle?.targetReady, ['已下载', 'Downloaded'], ['未下载', 'Not downloaded']);
+    pill(qwenDraft, bundle?.pairReady, ['已下载', 'Downloaded'], ['未下载', 'Not downloaded']);
+    targetRow.firstChild.textContent = `${tier || 'Qwen3-ASR'} ` + text('主模型 + 音频编码器', 'target + audio encoder');
+    matchedRow.firstChild.textContent = `${tier || 'Qwen3-ASR'} DFlash ` + text('匹配草稿', 'matching draft');
+    fallbackHint.hidden = !qwen?.activeTier || qwen.activeTier === tier || settings.qwenASRTier !== 'auto' && settings.qwenASRTier != null;
+    fallbackHint.textContent = text(`当前使用已安装的 ${qwen?.activeTier}；下载推荐模型后自动切换。`, `Currently using installed ${qwen?.activeTier}; downloading the recommended model switches automatically.`);
+    draftHint.textContent = settings.qwenDraftEnabled !== false ? text('主模型和草稿规格必须一致；启用加速时需要整套模型就绪。', 'Target and draft sizes must match. Acceleration requires the complete model pair.') : text('草稿加速已关闭，识别只使用主模型和音频编码器。', 'Draft acceleration is off. Recognition uses only the target model and audio encoder.');
+    const download = getModelDownload();
+    const qwenBusy = download.busy || verifying;
+    qwenDownload.hidden = bundle?.pairReady === true && !(verificationFailed && verificationTier === tier);
+    qwenVerify.hidden = bundle?.pairReady !== true;
+    qwenDownload.disabled = qwenBusy || !tier;
+    qwenVerify.disabled = qwenBusy || !api.verifyQwenModel;
+    tierSelect.disabled = qwenBusy;
+    qwenRecheck.disabled = qwenBusy;
+    qwenCancel.hidden = !download.busy; qwenCancel.disabled = !download.canCancel;
+    qwenProgress.hidden = !qwenBusy;
+    if (download.total > 0 && !verifying) qwenProgress.value = Math.min(1, (download.received || 0) / download.total); else qwenProgress.removeAttribute('value');
+    qwenNote.textContent = verificationNote && verificationTier === tier ? verificationNote : download.id === `qwen3-asr-dflash-${tier}` ? download.message : download.busy ? text('另一个模型正在下载。', 'Another model is downloading.') : '';
+    asrHelp.hidden = windowsDraft && candidate === 'qwen-asr';
     const wantsDraft = windowsDraft && candidate === 'qwen-asr' && settings.qwenDraftEnabled !== false;
     const profile = runtime?.draftProfile;
     const active = settings.models?.asrLocal;
-    draftRow.hidden = !windowsDraft || candidate !== 'qwen-asr';
+    draftRow.hidden = candidate !== 'qwen-asr';
     draftToggle.checked = settings.qwenDraftEnabled !== false;
     speakerRow.hidden = candidate !== 'qwen-asr';
     speakerHint.hidden = speakerRow.hidden;
@@ -308,9 +472,9 @@ export function installModelRuntimeUI({ api, getSettings, reload, getModelDownlo
       if (active?.draftTier) lines.push(text('当前配置', 'Configured') + ' · ' + active.draftTier + ' + DFlash');
       const measured = profile?.calibration;
       if (measured) {
-        if (measured.highAttempt) lines.push(text('1.7B 未通过本机实时转写检查，已切换到 0.6B', '1.7B did not pass the real-time audio check; switched to 0.6B'));
+        if (measured.highAttempt) lines.push(text('上次 1.7B 实时转写检查未通过，自动模式建议使用 0.6B', 'The last 1.7B real-time check failed; automatic mode recommends 0.6B'));
         const label = text('语音实测', 'Audio test') + ' · ' + measured.testedTier;
-        lines.push(measured.elapsedMs == null ? label + text(' 未完成，已选用 0.6B', ' could not finish; selected 0.6B')
+        lines.push(measured.elapsedMs == null ? label + text(' 未完成，自动模式建议使用 0.6B', ' could not finish; automatic mode recommends 0.6B')
           : label + ' · ' + text('处理 11 秒录音耗时 ', '11 s of audio in ') + (measured.elapsedMs / 1000).toFixed(1) + ' s');
       }
       const last = runtime?.lastAsrDraft;
@@ -354,7 +518,14 @@ export function installModelRuntimeUI({ api, getSettings, reload, getModelDownlo
     customStyleRow.hidden = translationStyle.value !== 'custom';
     autoTranslate.checked = Boolean(settings.autoTranslate);
     if (document.activeElement !== translationPrompt) translationPrompt.value = settings.translationPrompt || '';
-    translationStatus.textContent = selectedConfig(settings, 'analysis') ? text('使用整理模型', 'Uses analysis model') : text('还没选模型', 'No model selected');
+    const analysisState = analysisRouteStatus(settings, inspectedModels === modelSignature() ? runtime : undefined);
+    const analysisBadge = $('analysis-status');
+    analysisBadge.textContent = text(...analysisState.label);
+    translationStatus.textContent = analysisState.ok ? text('使用整理模型', 'Uses analysis model') : text(...analysisState.label);
+    for (const badge of [analysisBadge, translationStatus]) {
+      badge.classList.toggle('ok', analysisState.ok);
+      badge.title = [analysisState.warning ? text(analysisState.fallbackWarning ? '本机备用' : '云端服务', analysisState.fallbackWarning ? 'Local fallback' : 'Cloud service') + ' · ' + text(...analysisState.warning) : '', analysisState.fallbackOnly ? text('云端请求失败后使用本机模型。', 'Uses the local model after the cloud request fails.') : '', analysisState.ok ? text('配置检查通过，尚未确认实际推理。', 'Configuration checks passed; inference has not been verified.') : text(...analysisState.label)].filter(Boolean).join(' ');
+    }
     if (benchmarkResult) benchmarkStatus.textContent = benchmarkText(benchmarkResult);
     if (runtime) {
       const ready = runtime.available && runtime.backendUsable !== false;
@@ -368,11 +539,15 @@ export function installModelRuntimeUI({ api, getSettings, reload, getModelDownlo
   }
   async function inspect(force = false) {
     const revision = ++inspectionRevision;
+    requestedInspection = modelSignature();
     runtimeBadge.textContent = text('检查中', 'Checking');
     install.textContent = text('正在检查程序…', 'Checking programs…');
     try {
       const signature = modelSignature();
       const result = await api.inspectRuntime(force);
+      if (getSettings().asrMode === 'system' || getSettings().models?.asr?.provider === 'system') {
+        try { result.systemRecognizers = await api.systemRecognizers(); } catch { result.systemRecognizers = { available: false, recognizers: [] }; }
+      }
       if (revision !== inspectionRevision) return;
       runtime = result; inspectedModels = signature;
     } catch (error) {

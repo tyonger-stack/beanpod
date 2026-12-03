@@ -1,3 +1,4 @@
+import { liveCaptionRows } from './live-transcript-assist.mjs';
 import { symbol } from './symbols.mjs';
 export function stageClock(seconds) {
   const total = Math.max(0, Math.floor(Number(seconds) || 0));
@@ -36,12 +37,13 @@ export function createRecordingStage(callbacks = {}, parent = document.body) {
   el('stage-tidy').onclick = () => settings({liveTidy: !model.liveTidy});
   el('stage-font-smaller').onclick = () => settings({liveFontSize: Math.max(14, model.liveFontSize - 2)});
   el('stage-font-larger').onclick = () => settings({liveFontSize: Math.min(48, model.liveFontSize + 2)});
-  el('stage-copy').onclick = async () => { try { await navigator.clipboard.writeText(model.segments.map(segment => text(segment.clean || segment.text)).join('\n')); el('stage-copy').title = '已拷贝'; } catch (error) { callbacks.onError?.(error); } };
+  el('stage-copy').onclick = async () => { try { await navigator.clipboard.writeText(liveCaptionRows(model.segments, model.liveTranscriptAssist !== false).map(segment => text(segment.text)).join('\n')); el('stage-copy').title = '已拷贝'; } catch (error) { callbacks.onError?.(error); } };
   const speakerName = segment => segment?.speaker == null ? '' : model.speakers?.[segment.speaker] || `说话人 ${Number(segment.speaker)+1}`;
   const text = value => model.liveTidy ? tidyText(value) : value;
   const assistState = segment => {
+    if (model.liveTranscriptAssist === false) return '';
     const english = window.beanpodI18n?.language === 'en';
-    return ({ pending: english ? 'Original · correction pending' : '原文 · 待纠错', draft: english ? 'Draft · may revise once' : '草稿 · 可再修订一次', confirmed: english ? 'Confirmed · fixed' : '已确认 · 不再改写' })[segment?.state] || '';
+    return ({ pending: english ? 'Original · correction pending' : '原文 · 待纠错', draft: english ? 'Draft · revising recent captions' : '草稿 · 正在修订最近几段', confirmed: english ? 'Confirmed · fixed' : '已确认 · 不再改写' })[segment?.state] || '';
   };
   function render() {
     const isRemote = model.sourceKind === 'xiaomi';stage.querySelector('.stage-timer img').hidden=isRemote;el('stage-remote').toggleAttribute('hidden',!isRemote);
@@ -66,14 +68,21 @@ export function createRecordingStage(callbacks = {}, parent = document.body) {
     el('stage-transcript').hidden = !reading; el('stage-caption').hidden = reading;
     el('stage-speaker').textContent = speakerName(model.segments.at(-1));
     el('stage-speaker').hidden = reading || !el('stage-speaker').textContent;
-    el('stage-caption').textContent = model.segments.length ? text(model.segments.at(-1).clean || model.segments.at(-1).text) : model.note || '录音结束后会完整转写、整理成纪要。';
+    const rows = liveCaptionRows(model.segments, model.liveTranscriptAssist !== false);
+    el('stage-caption').textContent = model.segments.length ? text(rows.at(-1).text) : model.note || '录音结束后会完整转写、整理成纪要。';
     el('stage-assist-state').textContent = assistState(model.segments.at(-1));
-    el('stage-assist-state').hidden = reading || !model.segments.at(-1)?.state;
+    el('stage-assist-state').hidden = reading || model.liveTranscriptAssist === false || !model.segments.at(-1)?.state;
     el('stage-caption').classList.toggle('stage-has-caption', Boolean(model.segments.length));
-    const key = JSON.stringify([model.segments, model.speakers, model.liveTidy, model.liveFontSize, model.note, paused]);
+    const key = JSON.stringify([model.segments, model.speakers, model.liveTidy, model.liveTranscriptAssist, model.liveFontSize, model.note, paused]);
     if (key !== transcriptKey) {
       transcriptKey = key; const transcript = el('stage-transcript'); transcript.replaceChildren(); transcript.style.fontSize = `${model.liveFontSize}px`;
-      for (const segment of model.segments) { const row = document.createElement('div'); row.className = 'stage-segment'; const time = document.createElement('time'); time.textContent = stageClock(segment.start); const words = document.createElement('span'); words.textContent = text(segment.clean || segment.text); const speaker = document.createElement('small'); speaker.className = 'stage-speaker-name'; speaker.textContent = speakerName(segment); row.dataset.segmentId = segment.id || ''; row.dataset.state = segment.state || ''; const state = document.createElement('small'); state.className = 'stage-assist-state'; state.textContent = assistState(segment); words.append(document.createElement('br'), state); row.append(time, speaker, words); transcript.append(row); }
+      for (const segment of rows) { const row = document.createElement('div'); row.className = 'stage-segment'; const time = document.createElement('time'); time.textContent = stageClock(segment.start); const words = document.createElement('span'); words.textContent = text(segment.text); const speaker = document.createElement('small'); speaker.className = 'stage-speaker-name'; speaker.textContent = speakerName(segment); row.dataset.segmentId = segment.id || ''; row.dataset.state = segment.state || ''; const state = document.createElement('small'); state.className = 'stage-assist-state'; state.textContent = assistState(segment); words.append(document.createElement('br'), state); if (segment.sources.length > 1 || segment.sources.some(source => source.clean && source.clean !== source.text)) {
+          const details = document.createElement('details'); details.className = 'stage-originals';
+          const summary = document.createElement('summary'); summary.textContent = window.beanpodI18n?.language === 'en' ? 'Original captions and timestamps' : '各段原文和时间点'; details.append(summary);
+          for (const source of segment.sources) { const original = document.createElement('p'); original.textContent = `${stageClock(source.start)}  ${source.text}`; details.append(original); }
+          words.append(details);
+        }
+        row.append(time, speaker, words); transcript.append(row); }
       const tail = document.createElement('p'); tail.textContent = paused ? '已暂停' : model.note || '在听…'; transcript.append(tail); transcript.scrollTop = transcript.scrollHeight;
     }
     visibility();

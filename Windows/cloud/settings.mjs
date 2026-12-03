@@ -19,13 +19,14 @@ export const modelPresets = [
   { id: 'lmstudio', name: '本机 LM Studio', baseURL: 'http://127.0.0.1:1234/v1', analysis: '' },
   { id: 'local', name: '本机兼容服务（自行启动）', baseURL: 'http://127.0.0.1:8080/v1', asr: 'whisper-1', analysis: 'local-model' }
 ];
-export const automationDefaults = { autoProcess: false, qwenSpeakerDiarization: false, autoDownload: false, autoReconnect: false, feishuAuto: false, recordingNotifications: true, asrMode: 'selected', analysisMode: 'selected', language: 'system', dictationRealtime: true, dictationEnabled: false, dictationMode: 'hold', dictationShortcut: 'F8', dictationPolish: false, dictationPrompt: '', transcriptAssist: 'off', liveTranscriptAssist: false, dictationPaste: false, dictationHistory: false, dictationRetentionDays: 30, noteLanguage: '简体中文', profession: '通用', scene: '通用', corrections: [] };
+export const automationDefaults = { qwenASRTier: 'auto', qwenDraftEnabled: true, autoProcess: false, qwenSpeakerDiarization: false, autoDownload: false, autoReconnect: false, feishuAuto: false, recordingNotifications: true, asrMode: 'selected', analysisMode: 'selected', language: 'system', dictationRealtime: true, dictationEnabled: false, dictationMode: 'hold', dictationShortcut: 'F8', dictationPolish: false, dictationPrompt: '', transcriptAssist: 'off', liveTranscriptAssist: false, dictationPaste: false, dictationHistory: false, dictationRetentionDays: 30, noteLanguage: '简体中文', profession: '通用', scene: '通用', corrections: [] };
 export function validatePreferences(patch) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch) || !Object.keys(patch).length) throw new Error('Invalid settings');
   for (const [key, value] of Object.entries(patch)) {
     if (key==='notchPanel' && typeof value==='boolean') continue;
     if (key==='captureSource' && ['auto','microphone','system','both'].includes(value)) continue;
     if (key==='playRate' && [0.5,0.75,1,1.25,1.5,2].includes(value)) continue;
+    if (key === 'qwenASRTier' && ['auto', '0.6B', '1.7B'].includes(value)) continue;
     if (['qwenSpeakerDiarization', 'dictationRealtime', 'qwenDraftEnabled', 'askKeep', 'autoProcess', 'autoDownload', 'autoReconnect', 'liveEnabled', 'liveTranscriptAssist', 'dictationEnabled', 'dictationPaste', 'dictationHistory', 'dictationPolish', 'feishuAuto', 'recordingNotifications'].includes(key) && typeof value === 'boolean') continue;
     if (key === 'dictationPrompt' && typeof value === 'string' && value.length <= 8000) continue;
     if (key === 'transcriptAssist' && ['off', 'local', 'analysis'].includes(value)) continue;

@@ -21,7 +21,7 @@ function modelDownloadInfo() {
   if (state.phase === 'activating') message = localized('正在启用模型…', 'Activating model…');
   if (state.phase === 'cancelling') message = localized('正在取消下载…', 'Cancelling download…');
   if (state.phase === 'cancelled') message = localized('已取消下载。', 'Download cancelled.');
-  if (state.phase === 'complete') message = localized('校验通过，已启用所选模型。', 'Verified and activated the selected model.');
+  if (state.phase === 'complete') message = localized('模型处理已完成，请查看当前使用的模型。', 'Model processing completed. Check the currently active model.');
   if (state.phase === 'failed') message = localized('下载失败：', 'Download failed: ') + (state.error || '');
   if (state.message && ['preparing', 'downloading', 'calibrating', 'complete'].includes(state.phase)) {
     if (window.beanpodI18n?.language !== 'en') message = state.phase === 'downloading' ? state.message + ' · ' + message : state.message;
@@ -215,8 +215,18 @@ window.addEventListener('beanpod-language', () => {
   $('settings-window-title').textContent = document.title;
   renderSupplementarySettings();
 });
+function showSavedStatus(zh, en) {
+  const status = $('settings-status');
+  const notice = document.createElement('span');
+  notice.dataset.noI18n = '';
+  notice.textContent = localized(zh, en);
+  status.replaceChildren(notice);
+  setTimeout(() => {
+    if (status.childNodes.length === 1 && status.firstChild === notice) status.replaceChildren();
+  }, 1600);
+}
 async function savePreference(patch) {
-  try { await api.updateSettings(patch); settings = await api.getSettings(); renderSettings(); $('settings-status').textContent = '设置已保存。'; }
+  try { await api.updateSettings(patch); settings = await api.getSettings(); renderSettings(); showSavedStatus('设置已保存。', 'Settings saved.'); }
   catch (error) { $('settings-status').textContent = error.message; renderSettings(); }
 }
 async function refreshDictationStatus(){
@@ -280,7 +290,7 @@ $('cloud-form').onsubmit = async event => {
   try {
     await api.saveModel(editingKind, { baseURL: $('cloud-url').value, model: $('cloud-model').value, key: $('cloud-key').value, clearKey: $('cloud-clear-key').checked, timestamps: $('cloud-timestamps').checked, timeoutSeconds: Number($('cloud-timeout').value) });
     settings = await api.getSettings(); renderSettings(); $('cloud-dialog').close();
-    $('settings-status').textContent = '服务设置已保存。尚未发送录音或文字。';
+    showSavedStatus('服务设置已保存。尚未发送录音或文字。', 'Service settings saved. No audio or text was sent.');
   } catch (error) { $('cloud-error').textContent = error.message; }
   finally { $('cloud-configure').disabled = false; }
 };
@@ -322,11 +332,11 @@ window.addEventListener('beanpod-language', renderModelDownload);
 
 $('check-system-speech').onclick = async () => {
   $('check-system-speech').disabled = true;
-  try { const result = await api.systemRecognizers(); $('system-speech-status').textContent = result.reason; $('system-speech-language').replaceChildren(...result.recognizers.map(item => new Option(`${item.language} · ${item.name}`, item.id))); $('system-speech-language').disabled = $('use-system-speech').disabled = !result.available; }
+  try { const result = await api.systemRecognizers(); $('system-speech-status').textContent = result.reason; $('system-speech-language').replaceChildren(...result.recognizers.map(item => new Option(`${item.language} · ${item.name}`, item.id))); $('system-speech-language').disabled = $('use-system-speech').disabled = !result.available; await modelRuntimeUI?.inspect(true); }
   catch (error) { $('system-speech-status').textContent = error.message; }
   finally { $('check-system-speech').disabled = false; }
 };
-$('use-system-speech').onclick = async () => { try { await api.useSystemRecognizer($('system-speech-language').value); settings = await api.getSettings(); renderSettings(); $('system-speech-status').textContent = '已选用系统本机识别。首次转写可能需要系统授权。'; } catch (error) { $('system-speech-status').textContent = error.message; } };
+$('use-system-speech').onclick = async () => { try { await api.useSystemRecognizer($('system-speech-language').value); settings = await api.getSettings(); renderSettings(); await modelRuntimeUI?.inspect(true); $('system-speech-status').textContent = '已选用系统本机识别。首次转写可能需要系统授权。'; } catch (error) { $('system-speech-status').textContent = error.message; } };
 
 modelRuntimeUI = installModelRuntimeUI({ api, getModelDownload: modelDownloadInfo, startModelDownload, cancelModelDownload, getSettings: () => settings, reload: async () => { settings = await api.getSettings(); renderSettings(); } });
 
@@ -336,8 +346,8 @@ function renderLiveAssistSetting() {
   $('live-assist-label').textContent = label;
   $('live-transcript-assist').setAttribute('aria-label', label);
   $('live-assist-help').textContent = english
-    ? 'Off by default. Select a correction route above to activate. Enables live ASR using the current transcription route, which may send audio to a configured cloud service. Original text appears first; recent drafts may be corrected once with following context, then fixed. Local-only never falls back remotely. The Analysis route sends only caption text and relevant vocabulary to your configured service for correction, not audio.'
-    : '默认关闭。先选择上方纠错路由才能生效，并自动开启实时转写。实时转写使用当前转写引擎，可能向所配置云端服务发送音频。先显示原文，最近草稿可结合后文修订一次，确认后固定。仅本机不会远程回退；整理模型路由只向所配置服务发送字幕文字和相关词库用于纠错，不发送音频。';
+    ? 'Uses the model above to revise recent captions and reconnect sentences. Expand segments to view the original text and timestamps. Remote correction sends caption text only.'
+    : '用上面的模型一起修订最近几段字幕，把断开的同一句接起来。可展开查看各段的原文和时间点。远程纠错仅发送字幕文字。';
 }
 renderLiveAssistSetting();
 window.addEventListener('beanpod-language', renderLiveAssistSetting);

@@ -126,7 +126,7 @@ try {
       await page.waitForFunction(() => document.querySelector('#segment-list [aria-current=true]')?.dataset.index === '0');
       await page.selectOption('#play-speed', '2');
       await page.click('#sentence-replay');
-      await page.waitForFunction(() => document.querySelector('#player').paused && Math.abs(document.querySelector('#player').currentTime - 2) < 0.15);
+      await page.waitForFunction(() => document.querySelector('#player').paused && Math.abs(document.querySelector('#player').currentTime - 0.75) < 0.15);
       await page.check('#sentence-loop');
       assert.equal((await playback()).paused, true);
       await row(0).locator('.sentence-time').click();

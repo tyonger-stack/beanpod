@@ -32,3 +32,7 @@
 .remote-key-selected{outline:2px solid var(--rose,#f43f5e)!important;outline-offset:3px!important}
 #recording-stage #stage-remote{width:230px;height:230px;padding:35px 65px;box-sizing:border-box;color:#f5eddea6;flex:none}
 #recording-stage.stage-reading #stage-remote{display:none}
+
+#stage-transcript .stage-originals { color: #f5eddec9; font-size: 15px; margin-top: 8px; }
+#stage-transcript .stage-originals summary { color: inherit; background: transparent; padding: 4px 0; border: 0; cursor: pointer; }
+#stage-transcript .stage-originals p { color: inherit; font-size: inherit; margin: 6px 0; padding: 0; white-space: pre-wrap; }

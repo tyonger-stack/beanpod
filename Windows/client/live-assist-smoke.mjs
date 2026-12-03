@@ -28,13 +28,14 @@ try {
  await app.evaluate(({ipcMain})=>{
   globalThis.liveFixture={asr:[],assist:[]};
   ipcMain.removeHandler('cloud:liveTranscribe');ipcMain.handle('cloud:liveTranscribe',(_event,bytes)=>{const b=Buffer.from(bytes);if(b.toString('ascii',0,4)!=='RIFF')throw Error('WAV expected');liveFixture.asr.push(b.length);return {text:'今天天气很好'};});
-  ipcMain.removeHandler('cloud:liveAssist');ipcMain.handle('cloud:liveAssist',async(_event,payload)=>{liveFixture.assist.push(payload);await new Promise(resolve=>setTimeout(resolve,1500));return {id:payload.id,clean:payload.source+'。'};});
+  ipcMain.removeHandler('cloud:liveAssist');ipcMain.handle('cloud:liveAssist',async(_event,payload)=>{liveFixture.assist.push(payload);await new Promise(resolve=>setTimeout(resolve,1500));return {lines:payload.lines.map(row=>({id:row.id,clean:row.text+'。',joinPrevious:false}))};});
  });
  const skip=page.getByRole('button',{name:'跳过引导',exact:true}); if(await skip.isVisible())await skip.click();
  await page.click('#record');await page.locator('#recording-stage').waitFor({state:'visible'});
  console.log('waiting captions or library'); await page.waitForFunction(()=>document.getElementById('stage-assist-state').textContent.includes('待纠错'),{timeout:20000});
  assert.equal(await page.locator('#stage-caption').innerText(),'今天天气很好');
  await page.screenshot({path:path.join(out,'raw-pending.png')});
+ await page.click('#stage-pause');
  console.log('waiting captions or library'); await page.waitForFunction(()=>document.getElementById('stage-caption').textContent==='今天天气很好。');
  await page.screenshot({path:path.join(out,'corrected-draft.png')});
  await page.click('#stage-reading');assert.ok((await page.locator('#stage-transcript').innerText()).includes('草稿'));

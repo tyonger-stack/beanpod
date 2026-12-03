@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('beanpod', {
   windowAction: action=>ipcRenderer.invoke('window:action',action),
   workbenchSettings: (...args)=>ipcRenderer.invoke('workbench:settings',...args),
   dictation: action => ipcRenderer.invoke('settings:dictation',action),
+  verifyQwenModel: tier => ipcRenderer.invoke('models:verifyQwen', tier),
   inspectRuntime: force => ipcRenderer.invoke('models:runtime',force===true),
   benchmarkRuntime: () => ipcRenderer.invoke('models:benchmark'),
   selectDownloadedModel: id=>ipcRenderer.invoke('models:selectDownloaded',id),

@@ -1,4 +1,4 @@
-import { createTranscriptPlayback, sentenceSpan } from './transcript-playback.mjs';
+import { createTranscriptPlayback, spokenCharacterCount, playMedia } from './transcript-playback.mjs';
 import { symbol } from './symbols.mjs';
 
 function changedWord(oldText, newText) {
@@ -35,7 +35,7 @@ export function installTranscriptPane(ui, persistMark) {
   const time = value => Math.floor(value / 60) + ':' + String(Math.floor(value % 60)).padStart(2, '0');
   const textOf = segment => version === 'clean' ? segment.clean ?? segment.text : segment.text;
   const snapshot = () => item ? { ...item, segments } : null;
-  const playback = createTranscriptPlayback(player, snapshot, updateProgress);
+  const playback = createTranscriptPlayback(player, snapshot, updateProgress, error => status('播放失败：' + error.message));
   ui.playback = playback;
   const playSentence = (index, once = false) => { if (editing || !segments[index]) return; return action(() => playback.playAt(segments[index].start, { index, once, loop: !once && loop })); };
   const step = delta => playSentence(Math.max(0, Math.min(segments.length - 1, playback.currentIndex() + delta)));
@@ -82,12 +82,10 @@ export function installTranscriptPane(ui, persistMark) {
   $('segment-hint').hidden = true;
   const scrollArea = document.querySelector('.editor-content');
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  function showProgress(row, progress) {
+  function showProgress(row, cutoff) {
     const text = row?.querySelector('.sentence-text');
     if (!text) return;
     const characters = Array.from(text.dataset.source || '');
-    let cutoff = Math.round(characters.length * progress);
-    while (cutoff > 0 && cutoff < characters.length && /[a-z]/i.test(characters[cutoff - 1]) && /[a-z]/i.test(characters[cutoff])) cutoff++;
     if (text.dataset.cutoff === String(cutoff)) return;
     text.dataset.cutoff = String(cutoff);
     const played = document.createElement('span'); played.className = 'sentence-spoken';
@@ -105,9 +103,7 @@ export function installTranscriptPane(ui, persistMark) {
     const row = list.children[index];
     if (row) {
       row.classList.add('playing'); row.setAttribute('aria-current', 'true');
-      const span = sentenceSpan(segments, index, item.duration);
-      const progress = span ? Math.max(0, Math.min(1, (player.currentTime - span.start) / (span.end - span.start))) : 0;
-      showProgress(row, progress);
+      showProgress(row, spokenCharacterCount(segments[index], textOf(segments[index]), player.currentTime));
       if (moved && follow && !editing && !player.paused && host.getClientRects().length) {
         const bounds = row.getBoundingClientRect(), viewport = scrollArea.getBoundingClientRect();
         scrollArea.scrollTo({ top: scrollArea.scrollTop + bounds.top - viewport.top + (bounds.height - viewport.height) / 2,
@@ -282,7 +278,7 @@ export function installTranscriptPane(ui, persistMark) {
   $('stop-loop').onclick = () => playback.clear();
   document.addEventListener('keydown', event => {
     if (editing || event.isComposing || event.repeat || event.ctrlKey || event.metaKey || event.shiftKey || document.querySelector('dialog[open]') || event.target.closest('input,textarea,select,[contenteditable="true"]') || !scrollArea.getClientRects().length || $('tab-transcript').getAttribute('aria-pressed') !== 'true' || !item?.audioAvailable) return;
-    if (event.code === 'Space' && !event.altKey && !event.target.closest('button,summary')) { event.preventDefault(); action(async () => { if (player.paused) await player.play(); else player.pause(); }); }
+    if (event.code === 'Space' && !event.altKey && !event.target.closest('button,summary')) { event.preventDefault(); action(async () => { if (player.paused) await playMedia(player); else player.pause(); }); }
     else if (segments.length && event.altKey && ['arrowup','arrowdown','r','l'].includes(event.key.toLowerCase())) {
       event.preventDefault(); const key = event.key.toLowerCase();
       if (key === 'arrowup') step(-1); else if (key === 'arrowdown') step(1); else if (key === 'r') replayCurrent(); else loopCheck.input.click();

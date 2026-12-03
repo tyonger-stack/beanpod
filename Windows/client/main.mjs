@@ -1,3 +1,6 @@
+import { assessQwenHardware } from '../local/asr-profile.mjs';
+import { probeLlamaRuntime } from '../local/llama-runtime.mjs';
+import { resolveQwenConfig, qwenPaths, qwenInventory, isManagedQwen, createQwenAssessment } from '../local/qwen-tiers.mjs';
 import { app, BrowserWindow, dialog as nativeDialog, ipcMain, protocol, net, session, desktopCapturer, nativeTheme, screen, safeStorage, Menu, systemPreferences } from 'electron';
 import {installAppMenu} from '../workbench/app-menu.mjs';
 import {installNotchPanel} from '../workbench/notch-panel.mjs';
@@ -33,7 +36,7 @@ import { runMultimodal } from '../local/multimodal.mjs';
 import { listSystemRecognizers, runSystemSpeech } from '../local/system-speech.mjs';
 import { selectModel, executeWithFallback } from '../cloud/router.mjs';
 import { downloadModel, platformModels } from '../local/download.mjs';
-import { prepareModelConfig } from '../local/asr-install.mjs';
+import { prepareModelConfig, converted, validDraft, draftFile } from '../local/asr-install.mjs';
 import { stopAsrServer, warmDraftServer } from '../local/asr-server.mjs';
 import { calibrateAsrTier, recordAsrCalibration } from '../local/asr-calibration.mjs';
 const downloadableModels = platformModels();
@@ -75,6 +78,7 @@ const assets = new Map(['index.html', 'renderer.js', 'style.css', 'audio-capture
 for (const name of ['startup.mjs', 'recording-toolbar.mjs', 'dashboard-stats.mjs', 'dashboard-stats.css']) assets.set('/' + name, path.join(here, name));
 for (const name of ['transcript-pane.mjs', 'transcript-playback.mjs', 'recording-markdown.mjs']) assets.set('/' + name, path.join(here, name));
 assets.set('/bridge/renderer.mjs', path.join(here, '../bridge/renderer.mjs'));
+assets.set('/cloud/router.mjs', path.join(here, '../cloud/router.mjs'));
 assets.set('/wifi-controls.mjs', path.join(here, 'wifi-controls.mjs'));
 assets.set('/xiaomi-controls.mjs', path.join(here, 'xiaomi-controls.mjs'));
 assets.set('/xiaomi/session.mjs', path.join(here, '../xiaomi/session.mjs'));
@@ -122,6 +126,17 @@ for (const method of ['showOpenDialog', 'showSaveDialog', 'showMessageBox']) {
 }
 const uiText = text => translateUI(text, preferences.language, app.getLocale());
 let modelSettings;
+let qwenRuntime = { recommendedTier: '0.6B' };
+const qwenAssessment = createQwenAssessment(async () => {
+  const executable = await availableRuntime('llama-mtmd-cli');
+  const probe = await probeLlamaRuntime({executable,provider:'qwen-asr',runtimeMode:preferences.llamaAcceleration || 'auto'}, {kind:'asr',resourcesPath:path.dirname(runtimeRoot)});
+  return {recommendedTier:assessQwenHardware(probe).tier,executable,serverPath:await availableRuntime('llama-server')};
+});
+async function resolveASRRuntime(config) {
+  const directory = path.join(app.getPath('userData'), 'models');
+  if (isManagedQwen(config,directory) && (preferences.qwenASRTier || 'auto') === 'auto') qwenRuntime = await qwenAssessment.get();
+  return runtimePreference(resolveQwenConfig(config,preferences,directory,qwenRuntime.recommendedTier,qwenRuntime));
+}
 let liveRequest;
 let liveAssistRequest;
 let dictationCorrection;
@@ -146,14 +161,15 @@ function transcriptAssistOptions(signal, timeoutMs = 25000) {
 }
 async function transcribeWithModel(file, config, options = {}) {
   const response = await executeWithFallback(config, options.signal, async (model, signal) => {
+    model = await resolveASRRuntime(model);
     if (!['whisper', 'paraformer', 'funasr-nano', 'system', 'qwen-asr', 'gemma-asr'].includes(model.provider)) return transcribeFile(file, model, { ...options, signal });
     const result = ['qwen-asr', 'gemma-asr'].includes(model.provider) ? await runMultimodal(file, model, { signal }) : model.provider === 'system' ? await runSystemSpeech(file, model, { signal }) : model.provider === 'whisper' ? await runWhisper(file, model, { signal }) : await runFunASR(file, model, { signal });
     return options.detailed ? result : result.transcript;
   });
   return options.detailed ? { ...response.value, modelUsed: response.model } : response.value;
 }
-function getASRConfig(mode=preferences.asrMode) {
-  if (modelSettings?.models.asr || ['gateway','cloud','system','local'].includes(mode)) return runtimePreference(selectModel(modelSettings.models, 'asr', mode));
+async function getASRConfig(mode=preferences.asrMode) {
+  if (modelSettings?.models.asr || ['gateway','cloud','system','local'].includes(mode)) return resolveASRRuntime(selectModel(modelSettings.models, 'asr', mode));
   if (cloudConfig?.transcriptionModel) return { ...cloudConfig, model: cloudConfig.transcriptionModel };
   throw new Error('请先设置转写模型');
 }
@@ -167,10 +183,25 @@ function savePreferences(patch) {
     if (typeof patch === 'function') patch = patch(preferences);
     validatePreferences(patch);
     const next={...preferences,...patch};
+    if (Object.hasOwn(patch, 'qwenASRTier')) {
+      if (next.qwenASRTier === 'auto') qwenRuntime = await qwenAssessment.get();
+      const directory = path.join(app.getPath('userData'), 'models');
+      const inventory = qwenInventory(directory);
+      const ready = tier => inventory[tier][next.qwenDraftEnabled === false ? 'targetReady' : 'pairReady'];
+      const tier = next.qwenASRTier === 'auto'
+        ? [qwenRuntime.recommendedTier, '0.6B', '1.7B'].find(ready) || qwenRuntime.recommendedTier : next.qwenASRTier;
+      const paths = qwenPaths(directory, tier);
+      const suffix = process.platform === 'win32' ? '.exe' : '';
+      const executable = await availableRuntime('llama-mtmd-cli') || path.join(runtimeRoot, 'llama', 'llama-mtmd-cli' + suffix);
+      const serverPath = await availableRuntime('llama-server') || path.join(runtimeRoot, 'llama', 'llama-server' + suffix);
+      await modelSettings.save('asr', {provider:'qwen-asr',executable,serverPath,
+        modelPath:paths.modelPath,projectorPath:paths.projectorPath,draftPath:paths.draftPath,draftTier:tier});
+    }
     const file=path.join(app.getPath('userData'),'preferences.json');
     await writeFile(file+'.tmp',JSON.stringify(next));
     await rename(file+'.tmp',file);
     preferences=next;
+    if (Object.hasOwn(patch,'llamaAcceleration')) qwenAssessment.invalidate();
     nativeTheme.themeSource=next.appearance;
     if(Object.hasOwn(patch,'language')||Object.hasOwn(patch,'notchPanel')) refreshAppMenu();
     if(Object.hasOwn(patch,'language'))notch?.refresh();
@@ -235,7 +266,7 @@ async function registerIPC() {
     return fn(...args);
   });
   await registerWorkbench({handle,settingsHandle,library,app,dialog,mainWindow:()=>window,analysisConfig:()=>getAnalysisConfig(),preferences:()=>preferences});
-  registerRuntimeSettings({handle:settingsHandle,models:()=>modelSettings,preferences:()=>preferences,modelDirectory:path.join(app.getPath('userData'),'models'),runtimeRoot,findRuntime:availableRuntime,fetchImpl:(url,opts)=>net.fetch(url,opts),installCatalogModel});
+  registerRuntimeSettings({handle:settingsHandle,models:()=>modelSettings,preferences:()=>preferences,modelDirectory:path.join(app.getPath('userData'),'models'),runtimeRoot,findRuntime:availableRuntime,fetchImpl:(url,opts)=>net.fetch(url,opts),installCatalogModel,bundledRuntime:app.isPackaged,onQwenRuntime:value=>{qwenRuntime=value;qwenAssessment.set(value);}});
   let hud,hudLoading,hudTimer,hudRevision=0;
   const hideHUD=()=>{hudRevision++;clearTimeout(hudTimer);hud?.hide();};
   app.once('before-quit',()=>{hideHUD();hud?.destroy();});
@@ -273,12 +304,12 @@ async function registerIPC() {
     try { trusted(event); captureGeneration++; captureIntent = armed === true ? Date.now() + 10000 : 0; event.returnValue = true; }
     catch { event.returnValue = false; }
   });
-  handle('settings:automation', () => {
+  handle('settings:automation', async () => {
     let analysisConfigured=false;try { analysisConfigured=Boolean(getAnalysisConfig()); } catch {}
     let cloudASRConfigured = false;
-    try { cloudASRConfigured = Boolean(getASRConfig('cloud')); } catch {}
+    try { cloudASRConfigured = Boolean(await getASRConfig('cloud')); } catch {}
     let localQwen = false;
-    try { localQwen = getASRConfig().provider === 'qwen-asr'; } catch {}
+    try { localQwen = (await getASRConfig()).provider === 'qwen-asr'; } catch {}
     return {...preferences,analysisConfigured,cloudASRConfigured,localQwen};
   });
   ipcMain.handle('models:systemList', event => {
@@ -321,8 +352,13 @@ async function registerIPC() {
   async function installCatalogModel(id) {
     const model = downloadableModels.find(model => model.id === id); if (!model) throw new Error('未知模型');
     if (modelDownload) throw new Error('已有模型正在下载');
+    await preferenceWrite;
+    if (modelDownload) throw new Error('已有模型正在下载');
+    const activationBase = modelSettings.models.asr;
+    const requestedTier = preferences.qwenASRTier || 'auto';
+    const draftEnabled = preferences.qwenDraftEnabled !== false;
     const controller = new AbortController(); modelDownload = controller;
-    const candidates = model.tier === '1.7B'
+    const candidates = model.tier === '1.7B' && requestedTier === 'auto'
       ? [model, downloadableModels.find(entry => entry.id === 'qwen3-asr-dflash-0.6B')]
       : [model];
     let downgradeReason = '';
@@ -340,7 +376,10 @@ async function registerIPC() {
         controller.signal.throwIfAborted();
         const paths = {}; let completed = 0;
         reportModelDownload({ phase: 'downloading' });
+        const folder = path.join(app.getPath('userData'), 'models', candidate.storageID || candidate.id);
+        const existingDraft = candidate.tier && await validDraft(draftFile(candidate, {modelPath:path.join(folder,candidate.files[0].filename)}), converted[candidate.tier], controller.signal);
         for (const file of candidate.files) {
+          if (existingDraft && ['draftConfig','draftWeights'].includes(file.role)) { completed += file.bytes; continue; }
           paths[file.role] = await downloadModel(file, path.join(app.getPath('userData'), 'models', candidate.storageID || candidate.id), {
             signal: controller.signal, fetchImpl: (url, options) => net.fetch(url, options),
             progress: value => reportModelDownload({ received: completed + value.received, phase: controller.signal.aborted ? 'cancelling' : completed + value.received >= total ? 'verifying' : 'downloading' })
@@ -350,20 +389,23 @@ async function registerIPC() {
         controller.signal.throwIfAborted();
         reportModelDownload({ phase: 'verifying', received: total });
         const config = await prepareModelConfig(candidate, paths, executable, availableRuntime, controller.signal);
-        const calibration = candidate.tier ? await calibrateAsrTier(runtimePreference(config), {
+        if (candidate.tier && (modelSettings.models.asr !== activationBase || (preferences.qwenASRTier || 'auto') !== requestedTier || (preferences.qwenDraftEnabled !== false) !== draftEnabled)) { reportModelDownload({phase:'complete',message:'模型已下载；当前选择已改变，未切换正在使用的模型。'}); return true; }
+        const calibration = candidate.tier && requestedTier === 'auto' && draftEnabled ? await calibrateAsrTier(runtimePreference(config), {
           signal: controller.signal, onProgress: reportModelDownload,
         }) : null;
-        if (candidate.tier === '1.7B' && calibration.tier === '0.6B') {
+        if (candidate.tier === '1.7B' && calibration?.tier === '0.6B') {
           downgradeReason = calibration.reason;
           highAttempt = calibration;
           continue;
         }
         controller.signal.throwIfAborted();
         reportModelDownload({ phase: 'activating' });
+        if (candidate.tier && (modelSettings.models.asr !== activationBase || (preferences.qwenASRTier || 'auto') !== requestedTier)) { reportModelDownload({phase:'complete',message:'模型已下载；当前选择已改变，未切换正在使用的模型。'}); return true; }
         await modelSettings.save(candidate.provider === 'llama' ? 'analysis' : 'asr', config);
         if (candidate.provider !== 'llama') recordAsrCalibration(calibration ? {
           ...calibration, highAttempt, reason: [downgradeReason, calibration.reason].filter(Boolean).join('。'),
         } : null);
+        if (calibration) { qwenRuntime = {...qwenRuntime,recommendedTier:calibration.tier}; qwenAssessment.set(qwenRuntime); }
         reportModelDownload({ phase: 'complete', message: calibration ? [downgradeReason, calibration.reason].filter(Boolean).join('。') : '' });
         return true;
       }
@@ -405,21 +447,24 @@ async function registerIPC() {
     if (liveAssistRequest?.sessionId === sessionId) liveAssistRequest.controller.abort();
   });
   handle('cloud:warmTranscribe', async () => {
+    await preferenceWrite;
     try {
-      const config = getASRConfig();
+      const config = await getASRConfig();
       if (config.provider !== 'qwen-asr' || !config.draftPath || !config.serverPath || config.draftEnabled === false) return false;
       await warmDraftServer(config);
       return true;
     } catch { return false; }
   });
   handle('cloud:liveTranscribe', async (bytes, preview = false) => {
+    await preferenceWrite;
     if (!(bytes instanceof Uint8Array) || bytes.byteLength < 44 || bytes.byteLength > 8 * 1024 * 1024 || Buffer.from(bytes.subarray(0, 4)).toString() !== 'RIFF' || Buffer.from(bytes.subarray(8, 12)).toString() !== 'WAVE') throw new Error('Invalid WAV audio');
     if (liveRequest) throw new Error('正在转写上一段声音');
-    const config = getASRConfig();
+    const config = await getASRConfig();
     if (preview) {
       if (config.provider !== 'qwen-asr' || !preferences.dictationRealtime) throw new Error('本机实时听写已关闭');
       delete config.fallback;
     }
+    if (liveRequest) throw new Error('正在转写上一段声音');
     liveRequest = true;
     let dir;
     try {
@@ -470,10 +515,12 @@ async function registerIPC() {
     } finally { cloudRequest = null; }
   });
   handle('cloud:run', async (id, kind, options = {}) => {
+    await preferenceWrite;
     id = idValue(id);
     if (!['transcribe','transcribeCloud', 'analyze', 'rewrite'].includes(kind)) throw new Error('Invalid cloud action');
     if (cloudRequest) throw new Error('已有请求正在处理中');
-    const config = kind === 'transcribeCloud' ? getASRConfig('cloud') : kind==='transcribe'?getASRConfig():getAnalysisConfig();
+    const config = kind === 'transcribeCloud' ? await getASRConfig('cloud') : kind==='transcribe'?await getASRConfig():getAnalysisConfig();
+    if (cloudRequest) throw new Error('已有请求正在处理中');
     const diarize = kind === 'transcribe' && config.provider === 'qwen-asr' && preferences.qwenSpeakerDiarization === true;
     if(kind==='transcribeCloud')kind='transcribe';
     if (!config.model) throw new Error('请填写对应的模型名称');

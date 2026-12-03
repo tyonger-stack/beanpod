@@ -1,3 +1,4 @@
+import { playMedia } from './transcript-playback.mjs';
 import { installTranscriptPane } from './transcript-pane.mjs';
 import { symbol } from './symbols.mjs';
 import { dashboardStats, renderDashboardStats } from './dashboard-stats.mjs';
@@ -77,7 +78,7 @@ export function installLibraryView(ui) {
   const player = $('player');
   const dock = document.querySelector('.player-dock');
   const transport = document.createElement('div'); transport.className = 'recording-transport';
-  const play = button('播放', () => action(async () => { if (player.paused) await player.play(); else player.pause(); }));
+  const play = button('播放', () => action(async () => { if (player.paused) await playMedia(player); else player.pause(); }));
   play.id = 'play-toggle';
   const clock = document.createElement('span'); clock.id = 'play-time';
   const time = value => { const seconds = Math.max(0, Math.floor(Number.isFinite(value) ? value : 0)); return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0'); };

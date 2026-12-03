@@ -72,3 +72,29 @@
   #local-asr-options>.runtime-row:first-child>span:first-child { width:auto; white-space:normal; }
 }
 html[lang=en] .runtime-segments button { flex-basis:auto; }
+#qwen-model-options { display:flex; flex-direction:column; gap:12px; }
+.qwen-model-title { display:flex; gap:14px; align-items:center; }
+.qwen-model-title>span { color:var(--secondary); display:flex; }
+.qwen-model-title .app-symbol { width:26px; height:26px; }
+.qwen-model-title>div { flex:1; min-width:0; }
+.qwen-model-title>div>span { font-size:14px; }
+.qwen-model-title p { margin-top:3px; }
+#qwen-asr-tier { width:auto; max-width:45%; }
+.runtime-toggle-row { display:flex!important; align-items:center; justify-content:flex-start; gap:10px; }
+.runtime-checkbox-row { flex-direction:row-reverse; justify-content:flex-end; gap:7px; }
+.runtime-checkbox-row input { appearance:auto; width:16px!important; height:16px!important; accent-color:var(--accent); }
+#qwen-model-progress { width:100%; accent-color:var(--accent); }
+#qwen-model-note:empty { display:none; }
+#qwen-advanced { font-size:12px; color:var(--secondary); }
+#qwen-advanced[open] { display:flex; flex-direction:column; gap:8px; }
+#qwen-speaker-diarization~span { font-size:13px; }
+#transcription-model-card .runtime-service-row.divided { border-top:1px solid var(--line); padding-top:14px; }
+#transcription-model-card label.runtime-row>select { width:auto; }
+@media(max-width:580px) { .qwen-model-title { flex-wrap:wrap; } #qwen-asr-tier { max-width:100%; margin-left:auto; } }
+.runtime-checkbox-row input:before { display:none; }
+#transcription-model-card .runtime-card-heading>span:first-child svg { transform:scale(1.5); }
+#transcription-model-card .runtime-row>span:first-child { min-width:0; }
+#transcription-model-card .runtime-service-row { min-width:0; }
+#transcription-model-card .runtime-service-row>.model-summary { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+#transcription-model-card .runtime-speaker-help { font-size:10px; line-height:1.35; }
+#transcription-model-card #qwen-advanced { margin-top:-4px; }

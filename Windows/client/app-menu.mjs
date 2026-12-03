@@ -1,3 +1,4 @@
+import { playMedia } from './transcript-playback.mjs';
 export async function runAppMenu(action, { document, work, api, EventClass = Event }) {
   const $=id=>document.getElementById(id);
   const click=id=>{const target=$(id);if(!target||target.disabled)return false;target.focus?.();target.click();return true;};
@@ -23,8 +24,8 @@ export async function runAppMenu(action, { document, work, api, EventClass = Eve
     return click(action);
   }
   const player=$('player');if(!player||player.hidden||!player.getAttribute('src'))return false;
-  if(action==='play'){player.focus?.();return player.paused?player.play():player.pause();}
-  if(action==='back'||action==='forward'){player.currentTime=Math.max(0,Math.min(Number.isFinite(player.duration)?Math.max(0,player.duration-.2):Infinity,player.currentTime+(action==='back'?-15:15)));player.focus?.();await player.play();return true;}
+  if(action==='play'){player.focus?.();return player.paused?playMedia(player):player.pause();}
+  if(action==='back'||action==='forward'){player.currentTime=Math.max(0,Math.min(Number.isFinite(player.duration)?Math.max(0,player.duration-.2):Infinity,player.currentTime+(action==='back'?-15:15)));player.focus?.();await playMedia(player);return true;}
   if(action==='previous-mark'||action==='next-mark'){
     const marks=[...document.querySelectorAll('#play-marks .mark-chip > button:first-child')].map(button=>({button,time:Number(button.dataset.time)})).filter(mark=>Number.isFinite(mark.time));
     const chosen=action==='previous-mark'?[...marks].reverse().find(mark=>mark.time-2<player.currentTime-3):marks.find(mark=>mark.time-2>player.currentTime+.5);if(!chosen)return false;chosen.button.focus();chosen.button.click();return true;

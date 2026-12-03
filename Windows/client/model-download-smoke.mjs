@@ -24,6 +24,7 @@ try {
   await settings.screenshot({path:path.join(evidence,'baseline-missing-direct-download.png')});
   await fs.writeFile(path.join(evidence,'baseline.json'),JSON.stringify({invocation:'BEANPOD_TEST_BASELINE=1 node Windows/client/model-download-smoke.mjs',passed:true,...baseline},null,2));
  } else {
+  const managed = await settings.evaluate(async () => window.beanpod.platform === 'win32' && (await window.beanpod.getSettings()).downloadableModels.some(model => model.id === 'qwen3-asr-dflash-1.7B'));
   await app.evaluate(({ipcMain, BrowserWindow}) => {
     const fixture = globalThis.modelDownloadFixture = { requests:[], cancels:0, installed:[], models:{}, statuses:{}, state:{id:null,phase:'idle',received:0,total:0,error:''}, pending:null };
     const active = () => ['preparing','downloading','verifying','cancelling'].includes(fixture.state.phase);
@@ -36,7 +37,7 @@ try {
     };
     for(const [channel, decorate] of [
       ['settings:read', value=>({...value,models:{...value.models,...fixture.models},modelDownloadActive:active(),modelDownloadState:{...fixture.state}})],
-      ['models:runtime', value=>({...value,modelStatus:{...value.modelStatus,...Object.fromEntries(fixture.installed.map(id=>[id,{filesAvailable:true,configured:true}])),...fixture.statuses}})],
+      ['models:runtime', value=>({...value,...(value.qwenASR ? {qwenASR:{...value.qwenASR,tiers:Object.fromEntries(Object.entries(value.qwenASR.tiers).map(([tier, state])=>[tier,fixture.installed.includes(state.id)?{...state,targetReady:true,draftReady:true,pairReady:true}:state]))}} : {}),modelStatus:{...value.modelStatus,...Object.fromEntries(fixture.installed.map(id=>[id,{filesAvailable:true,configured:true}])),...fixture.statuses}})],
     ]) {
       const original=ipcMain._invokeHandlers.get(channel); if(!original)throw new Error('Missing production IPC '+channel);
       ipcMain.removeHandler(channel);ipcMain.handle(channel,async(event,...args)=>decorate(await original(event,...args)));
@@ -49,16 +50,18 @@ try {
     ipcMain.removeHandler('models:cancelDownload');ipcMain.handle('models:cancelDownload',()=>{fixture.cancels++;fixture.finish('cancelled');return true;});
   });
   await settings.reload();await settings.locator('#local-analysis-download').waitFor();
-  const cases=[['analysis','llama','qwen3-4b'],['analysis','gemma-text','gemma4-text'],['asr','qwen-asr','qwen3-asr'],['asr','gemma-asr','gemma4-asr'],['asr','paraformer','paraformer'],['asr','funasr-nano','funasr-nano']];
+  const cases=[['analysis','llama','qwen3-4b'],['analysis','gemma-text','gemma4-text'],['asr','qwen-asr',managed ? 'qwen3-asr-dflash-0.6B' : 'qwen3-asr'],['asr','gemma-asr','gemma4-asr'],['asr','paraformer','paraformer'],['asr','funasr-nano','funasr-nano']];
   const scenarios=[];
   for(const [kind, candidate, id] of cases) {
     await settings.locator(`#local-${kind}-models [data-value="${candidate}"]`).click();
-    const download=()=>settings.locator(`#local-${kind}-download`);
-    const cancel=()=>settings.locator(`#local-${kind}-download-cancel`);
-    const status=()=>settings.locator(`#local-${kind}-download-status`);
+    const managedQwen = managed && candidate === 'qwen-asr';
+    if (managedQwen) await settings.selectOption('#qwen-asr-tier', '0.6B');
+    const download=()=>settings.locator(managedQwen ? '#qwen-model-download' : `#local-${kind}-download`);
+    const cancel=()=>settings.locator(managedQwen ? '#qwen-model-cancel' : `#local-${kind}-download-cancel`);
+    const status=()=>settings.locator(managedQwen ? '#qwen-model-note' : `#local-${kind}-download-status`);
     assert.equal(await settings.locator(`#local-${kind}-management`).getAttribute('open'),null);
     assert.equal(await download().isVisible(),true);assert.equal(await download().isEnabled(),true);
-    assert.equal(await download().getAttribute('data-model-id'),id);
+    if (!managedQwen) assert.equal(await download().getAttribute('data-model-id'),id);
     await download().click();
     await settings.waitForFunction(expected=>window.beanpod.getSettings().then(s=>s.modelDownloadState?.id===expected&&s.modelDownloadActive),id);
     assert.equal(await download().isEnabled(),false);assert.equal(await cancel().isVisible(),true);
@@ -78,7 +81,7 @@ try {
     }
     await app.evaluate(()=>globalThis.modelDownloadFixture.finish('failed'));
     await status().filter({hasText:'受控下载失败'}).waitFor();
-    await download().filter({hasText:/重试|Retry/}).waitFor();assert.equal(await download().isEnabled(),true);
+    if (!managedQwen) await download().filter({hasText:/重试|Retry/}).waitFor();assert.equal(await download().isEnabled(),true);
     if(id==='qwen3-4b')await settings.screenshot({path:path.join(evidence,'failed-retry.png')});
     await download().click();await cancel().waitFor();await cancel().click();
     await status().filter({hasText:/取消|cancel/i}).waitFor();assert.equal(await download().isEnabled(),true);
@@ -88,7 +91,8 @@ try {
     assert.equal(await download().isEnabled(),false);
     await status().filter({hasText:/校验|verify/i}).waitFor();
     await app.evaluate(()=>globalThis.modelDownloadFixture.finish('complete'));
-    await settings.locator(`#local-${kind}-model-status`).filter({hasText:'已下载，尚未启用'}).waitFor();
+    if (managedQwen) await settings.locator('#qwen-matched-draft-status').filter({hasText:'已下载'}).waitFor();
+    else await settings.locator(`#local-${kind}-model-status`).filter({hasText:'已下载，尚未启用'}).waitFor();
     assert.equal(await download().isVisible(),false);
     scenarios.push({candidate,id,directEntry:true,failedRetry:true,cancelRetry:true,verifyingAt100Percent:true,installed:true});
   }

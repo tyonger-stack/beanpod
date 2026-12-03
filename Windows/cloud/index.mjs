@@ -33,6 +33,39 @@ function checkConfig(config) {
   if (config.key != null && typeof config.key !== 'string') throw new Error('密钥格式不正确');
 }
 
+function timedSegments(data) {
+  if (!Array.isArray(data.segments)) return [];
+  // Verbose ASR responses may put all the recording's words in one sorted list.
+  const words = Array.isArray(data.words) && data.words.every((word, i, all) =>
+    Number.isFinite(word?.start) && (i === 0 || word.start >= all[i - 1].start)) ? data.words : [];
+  let firstWord = 0;
+  let previousStart = -1;
+  return data.segments.map(segment => {
+    if (!segment || !Number.isFinite(segment.start) || !Number.isFinite(segment.end)
+      || segment.start < 0 || segment.end < segment.start || typeof segment.text !== 'string') {
+      throw new Error('转写服务返回的时间分段格式不正确');
+    }
+    const { start, end } = segment;
+    if (start < previousStart) throw new Error('转写分段时间顺序不正确');
+    previousStart = start;
+    let candidates = segment.words;
+    if (!Array.isArray(candidates)) {
+      while (firstWord < words.length && words[firstWord].start < start) firstWord++;
+      candidates = [];
+      for (let w = firstWord; w < words.length && words[w].start < end; w++) {
+        if (words[w].end <= end) candidates.push(words[w]);
+      }
+    }
+    const result = { start, end, text: segment.text.trim() };
+    if (candidates.length && candidates.every(word => typeof (word?.word ?? word?.text) === 'string'
+      && Number.isFinite(word.start) && Number.isFinite(word.end)
+      && word.start >= start && word.end > word.start && word.end <= end)) {
+      result.words = candidates.map(word => ({ word: word.word ?? word.text, start: word.start, end: word.end }));
+    }
+    return result;
+  });
+}
+
 export async function transcribeFile(filePath, config, { language, signal, fetchImpl = fetch, detailed = false } = {}) {
   checkConfig(config);
   const base = endpoint(config.baseURL, '');
@@ -58,19 +91,17 @@ export async function transcribeFile(filePath, config, { language, signal, fetch
   const form = new FormData();
   form.set('model', config.model.trim());
   form.set('response_format', detailed && config.timestamps !== false ? 'verbose_json' : 'json');
-  if (detailed && config.timestamps !== false) form.append('timestamp_granularities[]', 'segment');
+  if (detailed && config.timestamps !== false) {
+    form.append('timestamp_granularities[]', 'segment');
+    if (url.origin === 'https://api.openai.com' && config.model.trim() === 'whisper-1') form.append('timestamp_granularities[]', 'word');
+  }
   if (language) form.set('language', language);
   form.set('file', new Blob([bytes], { type }), basename(filePath));
   const response = await fetchImpl(url, { method: 'POST', headers: headers(config.key), body: form, redirect: 'error', signal });
   const data = await readResponse(response);
   if (typeof data.text !== 'string' || !data.text.trim()) throw new Error('转写服务没有返回文字');
   if (!detailed) return data.text.trim();
-  const segments = Array.isArray(data.segments) ? data.segments.map(segment => {
-    if (!segment || !Number.isFinite(segment.start) || !Number.isFinite(segment.end) || segment.start < 0 || segment.end < segment.start || typeof segment.text !== 'string') throw new Error('转写服务返回的时间分段格式不正确');
-    return { start: segment.start, end: segment.end, text: segment.text.trim() };
-  }) : [];
-  if (segments.some((segment, index) => index && segment.start < segments[index - 1].start)) throw new Error('转写分段时间顺序不正确');
-  return { transcript: data.text.trim(), segments };
+  return { transcript: data.text.trim(), segments: timedSegments(data) };
 }
 
 async function analyzeSingle(transcript, config, { signal, noteLanguage = '简体中文', profession = '通用', scene = '通用', fetchImpl = fetch } = {}) {
