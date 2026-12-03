@@ -369,7 +369,8 @@ extension BeanStore {
     /// 用户手动改了一句。如果只是把一个词换成了另一个词，就问他要不要全部替换并记住。
     func editSegment(_ id: UInt32, start: TimeInterval, to newText: String, clean: Bool) {
         guard let i = index(id), let n = recordings[i].segments.firstIndex(where: { $0.start == start }) else { return }
-        let old = clean ? (recordings[i].segments[n].clean ?? recordings[i].segments[n].text) : recordings[i].segments[n].text
+        let segment = recordings[i].segments[n]
+        let old = displayedTranscript(segment.text, clean: segment.clean, polished: clean)
         let text = newText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text != old, !text.isEmpty else { return }
         if clean {
@@ -379,7 +380,7 @@ extension BeanStore {
             recordings[i].segments[n].clean = nil
         }
         recordings[i].translation = nil
-        recordings[i].transcript = recordings[i].segments.map(\.text).joined(separator: "\n")
+        if !clean { recordings[i].transcript = recordings[i].segments.map(\.text).joined(separator: "\n") }
         saveLibrary()
         if let (wrong, right) = Self.changedSpan(from: old, to: text) {
             pendingFix = PendingFix(recording: id, wrong: wrong, right: right)

@@ -1493,7 +1493,7 @@ struct RecordingDetail: View {
                         if recording.transcript != nil {
                             switch tab {
                             case 0: NotesView(recording: recording)
-                            case 1: TranscriptView(recording: recording)
+                            case 1: TranscriptView(recording: recording).id(recording.id)
                             default: RewriteView(recording: recording)
                             }
                         } else if store.stages[recording.id] == nil {
@@ -2249,6 +2249,7 @@ struct TranscriptView: View {
     @State private var hovered: TimeInterval?
 
     private struct SegmentEdit: Identifiable {
+        let recording: UInt32
         let start: TimeInterval
         let clean: Bool
         let text: String
@@ -2267,7 +2268,14 @@ struct TranscriptView: View {
         }
     }
 
-    private var hasClean: Bool { recording.segments.contains { $0.clean != nil } }
+    private var hasTranscriptVersions: Bool {
+        guard !recording.textOnly else { return false }
+        func hasText(_ text: String?) -> Bool {
+            text?.contains(where: { !$0.isWhitespace }) == true
+        }
+        if recording.segments.isEmpty { return hasText(recording.transcript) }
+        return recording.segments.contains { hasText($0.text) || hasText($0.clean) }
+    }
     private var replacingTranscript: Bool {
         if case .transcribing = store.stages[recording.id] { return true }
         if case .queued = store.stages[recording.id], store.retranscribing.contains(recording.id) { return true }
@@ -2308,7 +2316,8 @@ struct TranscriptView: View {
             }
             if recording.segments.isEmpty {
                 if view != .translated || translated(0) == nil {
-                    Text(recording.transcript ?? "").textSelection(.enabled).lineSpacing(5)
+                    Text(displayedTranscript(recording.transcript ?? "", polished: showClean && !recording.textOnly))
+                        .textSelection(.enabled).lineSpacing(5)
                 }
                 if let t = translated(0) { translationLine(t, solo: view == .translated) }
             }
@@ -2327,7 +2336,7 @@ struct TranscriptView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .sheet(item: $segmentEdit) { edit in
             TranscriptSegmentSheet(text: edit.text, clean: edit.clean) { text in
-                store.editSegment(recording.id, start: edit.start, to: text, clean: edit.clean)
+                store.editSegment(edit.recording, start: edit.start, to: text, clean: edit.clean)
             }
         }
         .alert("给这位说话人起个名字", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -2437,8 +2446,8 @@ struct TranscriptView: View {
     }
 
     @ViewBuilder private var editTools: some View {
-        if hasClean {
-            Picker("", selection: $showClean) {
+        if hasTranscriptVersions {
+            Picker("文字稿", selection: $showClean) {
                 Text("润色版").tag(true)
                 Text("原文").tag(false)
             }
@@ -2520,7 +2529,9 @@ struct TranscriptView: View {
     }
 
     private func row(_ seg: Segment, index: Int) -> some View {
-        let useClean = showClean && seg.clean != nil
+        let recordingID = recording.id
+        let useClean = showClean && !recording.textOnly
+        let shown = displayedTranscript(seg.text, clean: seg.clean, polished: useClean)
         let line = translated(index)
         let marked = isMarked(seg)
         let playingThis = canListen && currentIndex == index
@@ -2535,13 +2546,13 @@ struct TranscriptView: View {
                 }
             speakerMenu(seg)
             if editing {
-                SegmentEditor(text: useClean ? (seg.clean ?? seg.text) : seg.text) { new in
-                    store.editSegment(recording.id, start: seg.start, to: new, clean: useClean)
+                SegmentEditor(text: shown) { new in
+                    store.editSegment(recordingID, start: seg.start, to: new, clean: useClean)
                 }
+                .id("\(recordingID)-\(seg.start)-\(useClean)")
             } else {
                 VStack(alignment: .leading, spacing: 4) {
                     if view != .translated || line == nil {
-                        let shown = useClean ? (seg.clean ?? seg.text) : seg.text
                         if playingThis {
                             // 正在读的这句：读过的部分跟着进度变深、带底色（像卡拉 OK 歌词）
                             Text(spoken(shown, fraction: progress(index))).lineSpacing(5)
@@ -2586,7 +2597,7 @@ struct TranscriptView: View {
         }
         .contextMenu {
             Button("修改这段文字") {
-                segmentEdit = SegmentEdit(start: seg.start, clean: useClean, text: useClean ? (seg.clean ?? seg.text) : seg.text)
+                segmentEdit = SegmentEdit(recording: recordingID, start: seg.start, clean: useClean, text: shown)
             }
             .disabled(editing || replacingTranscript)
             .help(replacingTranscript ? "转写中，请等它完成后修改" : "修改这段文字")
@@ -2599,7 +2610,7 @@ struct TranscriptView: View {
             Button("从这里开始播放") { store.play(recording.id, at: seg.start) }
             Button("拷贝这句") {
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(useClean ? (seg.clean ?? seg.text) : seg.text, forType: .string)
+                NSPasteboard.general.setString(shown, forType: .string)
             }
             if canListen {
                 Button("这句再听一遍") { store.playSpan(recording.id, span(index), loop: false) }
@@ -2703,11 +2714,13 @@ private struct TranscriptSegmentSheet: View {
 /// 一句话的编辑框：改完按回车或点到别处才提交。
 struct SegmentEditor: View {
     @State private var draft: String
+    @State private var saved: String
     @FocusState private var focused: Bool
     let commit: (String) -> Void
 
     init(text: String, commit: @escaping (String) -> Void) {
         _draft = State(initialValue: text)
+        _saved = State(initialValue: text)
         self.commit = commit
     }
 
@@ -2717,8 +2730,16 @@ struct SegmentEditor: View {
             .padding(.horizontal, 8).padding(.vertical, 5)
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: Theme.Radius.card))
             .focused($focused)
-            .onSubmit { commit(draft) }
-            .onChange(of: focused) { _, now in if !now { commit(draft) } }
+            .onSubmit { saveChanges() }
+            .onChange(of: focused) { _, now in if !now { saveChanges() } }
+            .onDisappear { saveChanges() }
+    }
+
+    private func saveChanges() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text != saved.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+        saved = text
+        commit(text)
     }
 }
 

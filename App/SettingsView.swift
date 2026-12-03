@@ -776,7 +776,7 @@ private struct ModelsPane: View {
                 }
                 Toggle("录音时纠错", isOn: $settings.liveTranscriptAssist).toggleStyle(.switch)
                     .remoteFocusable { settings.liveTranscriptAssist.toggle() }
-                Text("使用上面的纠错模型修订最近两句字幕，较早字幕固定。原始识别文字保留。远程模型仅接收字幕文字，语音识别独立运行；仅本机模式不发送到远程服务。")
+                Text("用上面的模型一起修订最近几段字幕，把断开的同一句接起来。可展开查看各段的原文和时间点。远程纠错仅发送字幕文字。")
                     .font(.callout).foregroundStyle(.secondary)
                 Text("只纠正标点和明显识别错误，保留原文。仅本机模式不会回退到云端；跟随整理模型时，如配置了远程服务，只发送文字稿和相关纠错词库，不发送音频。")
                     .font(.callout).foregroundStyle(.secondary)
