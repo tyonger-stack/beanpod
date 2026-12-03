@@ -24,10 +24,10 @@ export function installIntegrationUI(ui, api = window.workbench) {
   }
   const minutesButton = button('飞书妙记', () => showMinutes()); minutesButton.id = 'feishu-minutes';
   ui.$('import-note')?.after(minutesButton);
-  const videoButton = button('制作视频', () => {
+  ui.openRewriteVideo = text => {
     const record = ui.state.selected; if (!record) return;
     title.textContent = '交给 TeleAgent 制作视频'; body.replaceChildren(); message.textContent = '准备工程不花积分。在 TeleAgent 发送任务后会先报价，经你确认才开始生成。';
-    const script = node('textarea', '', { rows: 8, value: record.rewrites?.[0]?.text || record.transcript || '', ariaLabel: '口播稿' });
+    const script = node('textarea', '', { rows: 8, value: text ?? record.rewrites?.[0]?.text ?? record.transcript ?? '', ariaLabel: '口播稿' });
     const host = node('input', '', { placeholder: '已在 Renoise 上传并审核通过的主播素材编号', ariaLabel: '主播素材编号', maxLength: 200 });
     const style = node('select', '', { ariaLabel: '包装风格' });
     for (const [value, text] of [['premium', '高级 · 网感'], ['restrained', '高级 · 克制'], ['variety', '综艺花字']]) style.add(new Option(text, value));
@@ -41,7 +41,8 @@ export function installIntegrationUI(ui, api = window.workbench) {
       message.textContent = '工程已准备。尚未提交或消耗积分。';
     }));
     body.append(node('label', '口播稿'), script, node('label', '主播素材'), host, style, ratio, create); modal.showModal();
-  }); videoButton.id = 'make-video';
+  };
+  const videoButton = button('制作视频', () => ui.openRewriteVideo()); videoButton.id = 'make-video';
   document.querySelector('.editor-heading footer')?.append(videoButton);
   const jobsButton = button('视频进度', async () => {
     title.textContent = '视频任务'; body.replaceChildren(); message.textContent = ''; modal.showModal();

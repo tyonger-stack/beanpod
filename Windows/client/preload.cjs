@@ -58,6 +58,7 @@ contextBridge.exposeInMainWorld('beanpod', Object.freeze({
     return () => ipcRenderer.removeListener('device:event', listener);
   },
   configureCloud: config => ipcRenderer.invoke('cloud:configure', config),
+  runSpeakerRelabel: (id, numSpeakers) => ipcRenderer.invoke('speakers:relabel', id, numSpeakers),
   runCloud: (id, kind, options) => ipcRenderer.invoke('cloud:run', id, kind, options),
   rewriteModes: () => ipcRenderer.invoke('rewrite:modes'),
   batchOrganize: (ids, operation, value) => ipcRenderer.invoke('organize:batch', ids, operation, value),
@@ -82,6 +83,8 @@ contextBridge.exposeInMainWorld('beanpod', Object.freeze({
   waveform: id => ipcRenderer.invoke('library:waveform', id),
   list: () => ipcRenderer.invoke('library:list'),
   get: id => ipcRenderer.invoke('library:get', id),
+  removeRewrite: (id, rewriteId) => ipcRenderer.invoke('rewrite:remove', id, rewriteId),
+  replaceTranscriptWords: (id, options) => ipcRenderer.invoke('library:replaceTranscriptWords', id, options),
   update: (id, patch) => ipcRenderer.invoke('library:update', id, patch),
   toggleTodo: (recordId, todoId) => ipcRenderer.invoke('library:toggleTodo', recordId, todoId),
   importAudio: () => ipcRenderer.invoke('library:importAudio'),

@@ -110,6 +110,17 @@ export function installModelRuntimeUI({ api, getSettings, reload, getModelDownlo
   const localASR = node('div'); localASR.id = 'local-asr-options';
   const modelSegments = segments(providerChoices, value => { candidate = value; render(getSettings()); }, 'local-asr-models');
   row(localASR, '本机转写\n模型', 'Local ASR\nmodel', modelSegments);
+  const speakerToggle = node('input'); speakerToggle.type = 'checkbox'; speakerToggle.id = 'qwen-speaker-diarization';
+  const speakerRow = row(localASR, '录完后区分说话人', 'Identify speakers after recording', speakerToggle);
+  speakerToggle.setAttribute('aria-label', text('录完后区分说话人', 'Identify speakers after recording'));
+  accessibleNames.set(speakerToggle, ['录完后区分说话人', 'Identify speakers after recording']);
+  speakerToggle.onchange = async () => {
+    try { await save({ qwenSpeakerDiarization: speakerToggle.checked }); }
+    catch (error) { $('settings-status').textContent = error.message; render(getSettings()); }
+  };
+  const speakerHint = node('p', '用本机模型在录完后按说话人分段。开启自动处理后适用于新录音和导入的音频，也可以手动重新转写。',
+    'The local model groups speakers after recording. Turn on automatic processing for new recordings and imports, or retranscribe manually.');
+  localASR.append(speakerHint);
   const windowsDraft = api.platform === 'win32';
   const draftToggle = node('input'); draftToggle.type = 'checkbox'; draftToggle.id = 'qwen-draft-enabled';
   const draftRow = row(localASR, 'DFlash 草稿模型加速', 'DFlash speculative decoding', draftToggle);
@@ -283,6 +294,9 @@ export function installModelRuntimeUI({ api, getSettings, reload, getModelDownlo
     const active = settings.models?.asrLocal;
     draftRow.hidden = !windowsDraft || candidate !== 'qwen-asr';
     draftToggle.checked = settings.qwenDraftEnabled !== false;
+    speakerRow.hidden = candidate !== 'qwen-asr';
+    speakerHint.hidden = speakerRow.hidden;
+    speakerToggle.checked = settings.qwenSpeakerDiarization === true;
     draftInfo.hidden = !wantsDraft;
     if (wantsDraft) {
       const lines = [];

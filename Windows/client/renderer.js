@@ -4,6 +4,8 @@ import { installWiFiControls } from './wifi-controls.mjs';
 import { installGetSeed } from './getseed.mjs';
 import { installXiaomiControls } from './xiaomi-controls.mjs';
 import { installLibraryView, materialPlatform, recordingDate, scenes } from './library-view.mjs';
+import { sceneSymbol, spokenDuration } from './dashboard-stats.mjs';
+import { appendInlineMarkdown, formatRecordingMarkdown } from './recording-markdown.mjs';
 import { installRecording } from './recording.mjs';
 import { symbol } from './symbols.mjs';
 import { WebBluetoothBridge } from './bridge/renderer.mjs';
@@ -16,33 +18,106 @@ function status(message) { $('status').textContent = message; }
 async function action(fn) { try { await fn(); } catch (error) { status(`操作失败：${error.message}`); } }
 function discard() { return !state.dirty || window.confirm('有未保存的更改。是否放弃这些更改？'); }
 let libraryView;
+let pendingSave;
 const quickFilters = {
   all: { matches: () => true, empty: '暂无资料' },
   starred: { matches: item => item.starred === true, empty: '还没有星标的录音。打开一条记录，点右上角的星。' },
   todos: { matches: item => (item.todos || []).some(todo => !todo.done), empty: '没有还没做完的待办。' },
   marked: { matches: item => (item.marks || []).length > 0, empty: '没有带重点标记的录音。' },
 };
+const secondsOf = item => Math.max(0, Number.isFinite(item.duration) ? item.duration : 0);
+const dateText = (date, options) => new Date(date).toLocaleString(window.beanpodI18n?.language || undefined, options);
+function dayLabel(date, today, yesterday) {
+  if (!date) return '未注明日期';
+  const day = new Date(date).toDateString();
+  if (day === today) return '今天';
+  if (day === yesterday) return '昨天';
+  return dateText(date, { month: 'long', day: 'numeric', weekday: 'short' });
+}
+
+function drawRecordMetadata(item) {
+  const target = $('meta');
+  target.replaceChildren();
+  const badge = (icon, text) => {
+    const part = document.createElement('span');
+    part.className = 'record-meta-badge';
+    part.innerHTML = icon;
+    part.append(document.createTextNode(text));
+    return part;
+  };
+  const origin = item.origin || (item.textOnly ? '笔记' : '录音');
+  const originIcon = item.textOnly ? 'doc.text' : item.source ? 'link' :
+    /麦克风|microphone/i.test(origin) ? 'mic' : /密盒/.test(origin) ? 'headphones' : 'waveform';
+  target.append(badge(item.textOnly ? symbol('doc.text') : sceneSymbol(item.scene),
+    scenes[item.scene] || (item.textOnly ? '笔记' : '其他')));
+  target.append(badge(symbol(originIcon), origin));
+  const date = recordingDate(item);
+  const details = document.createElement('span');
+  details.className = 'record-meta-date';
+  const caption = [
+    date && dateText(date, { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
+    !item.textOnly && spokenDuration(secondsOf(item)),
+  ].filter(Boolean).join(' · ');
+  details.textContent = caption ? '· ' + caption : '';
+  target.append(details);
+}
+
 function drawList() {
   const query = $('search').value.toLocaleLowerCase();
   const filtered = (libraryView ? libraryView.filter(state.items) : state.items).filter(item => (state.filter === 'all' || (state.filter === 'note' ? item.textOnly : !item.textOnly)) && quickFilters[state.quick].matches(item) && routeMatches(item));
   state.visibleIDs = filtered.map(item => item.id);
-  $('count').textContent = `${filtered.length} 条资料`; $('sidebar-count').textContent = state.items.filter(item => item.source == null && item.origin !== '语音输入').length;
-  $('list').replaceChildren();
-  let lastDay = '';
+  $('count').textContent = `${filtered.length} 条`; $('sidebar-count').textContent = state.items.filter(item => item.source == null && item.origin !== '语音输入').length;
+  const list = $('list');
+  list.replaceChildren();
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  const groups = new Map();
+  const chronological = ['newest', 'oldest'].includes($('list-sort').value);
   for (const item of filtered) {
     const date = recordingDate(item);
-    const day = date ? new Date(date).toLocaleDateString(undefined, { month: 'long', day: 'numeric' }) : '未注明日期';
-    if (day !== lastDay) { const heading = document.createElement('div'); heading.className = 'list-date'; heading.textContent = day; $('list').append(heading); lastDay = day; }
-    const button = document.createElement('button'); button.className = item.id === state.selected?.id ? 'selected' : '';
-    button.setAttribute('aria-pressed', String(item.id === state.selected?.id));
-    button.dataset.noI18n = '';
-    const icon = document.createElement('span'); icon.className = 'row-icon'; icon.innerHTML = symbol(item.textOnly ? 'doc.text' : 'waveform'); icon.setAttribute('aria-hidden', 'true');
-    const copy = document.createElement('span'); copy.className = 'row-copy';
-    const title = document.createElement('strong'); title.textContent = item.title || '未命名';
-    const meta = document.createElement('small'); meta.textContent = `${item.origin || (item.textOnly ? '笔记' : '录音')} · ${date ? new Date(date).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : ''}${!item.textOnly ? ' · ' + Math.floor((item.duration || 0) / 60) + ':' + String(Math.floor((item.duration || 0) % 60)).padStart(2, '0') : ''}${scenes[item.scene] ? ' · ' + scenes[item.scene] : ''}`;
-    copy.append(title, meta);
-    if (item.tags?.length) { const tag = document.createElement('span'); tag.className = 'row-tag'; tag.textContent = item.tags[0]; copy.append(tag); }
-    button.append(icon, copy); button.onclick = () => action(() => select(item.id)); libraryView?.row(button, item); $('list').append(button);
+    const key = chronological && date ? new Date(date).toDateString() : '';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+  for (const items of groups.values()) {
+    if (chronological) {
+      const heading = document.createElement('div'); heading.className = 'list-date';
+      const label = document.createElement('span');
+      label.textContent = dayLabel(recordingDate(items[0]), today.toDateString(), yesterday.toDateString());
+      const count = document.createElement('span');
+      const seconds = items.reduce((sum, item) => sum + (item.textOnly ? 0 : secondsOf(item)), 0);
+      count.textContent = `${items.length} 条${seconds ? ' · ' + spokenDuration(seconds) : ''}`;
+      heading.append(label, count); list.append(heading);
+    }
+    for (const item of items) {
+      const date = recordingDate(item);
+      const button = document.createElement('button'); button.className = item.id === state.selected?.id ? 'selected' : '';
+      button.setAttribute('aria-pressed', String(item.id === state.selected?.id));
+      button.dataset.noI18n = '';
+      const icon = document.createElement('span'); icon.className = 'row-icon'; icon.innerHTML = item.textOnly ? symbol('doc.text') : sceneSymbol(item.scene); icon.setAttribute('aria-hidden', 'true');
+      const copy = document.createElement('span'); copy.className = 'row-copy';
+      const title = document.createElement('strong'); title.textContent = item.title || '未命名';
+      const top = document.createElement('span'); top.className = 'row-top'; top.append(title);
+      if (item.marks?.length) {
+        const flags = document.createElement('span'); flags.className = 'row-flag';
+        flags.innerHTML = symbol('flag.fill'); flags.append(document.createTextNode(String(item.marks.length))); top.append(flags);
+      }
+      const details = document.createElement('span'); details.className = 'row-context';
+      const origin = document.createElement('span'); origin.className = 'row-origin';
+      origin.textContent = item.origin || (item.textOnly ? '笔记' : '录音');
+      const meta = document.createElement('small');
+      const seconds = secondsOf(item);
+      const length = `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+      meta.textContent = [date && dateText(date, { hour: '2-digit', minute: '2-digit' }),
+        !item.textOnly && length, scenes[item.scene]].filter(Boolean).join(' · ');
+      details.append(origin, meta);
+      for (const value of (item.tags || []).slice(0, 2)) {
+        const tag = document.createElement('span'); tag.className = 'row-tag'; tag.textContent = value; details.append(tag);
+      }
+      copy.append(top, details);
+      button.append(icon, copy); button.onclick = () => action(() => select(item.id)); libraryView?.row(button, item); list.append(button);
+    }
   }
   if (!filtered.length) { const empty = document.createElement('p'); empty.className = 'list-empty'; empty.textContent = query || state.filter !== 'all' ? '没有匹配的资料。' : quickFilters[state.quick].empty; $('list').append(empty); }
   drawOverview();
@@ -73,10 +148,21 @@ function showItem(item) {
   if (state.selected?.id !== item.id) state.detail = item.summary ? 'summary' : 'transcript';
   state.selected = item; state.dirty = false; state.editRevision++;
   $('empty').hidden = true; $('editor').hidden = false; $('title').value = item.title || ''; $('transcript').value = item.transcript || '';
-  $('meta').textContent = [scenes[item.scene] || (item.textOnly ? '笔记' : '录音'), item.origin || '本地', recordingDate(item) ? new Date(recordingDate(item)).toLocaleString([], {month:'long',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '', item.textOnly ? '' : Math.ceil((item.duration || 0) / 60) + ' 分钟'].filter(Boolean).join(' · ');
+  drawRecordMetadata(item);
   $('player').pause(); $('player').removeAttribute('src'); $('player').hidden = !item.audioAvailable; $('export-audio').hidden = !item.audioAvailable;
   if (item.audioAvailable) $('player').src = `beanpod://audio/${item.id}`;
   $('player').load(); libraryView?.selection(item); document.dispatchEvent(new CustomEvent('beanpod-selection', { detail: item.id })); drawList(); drawAnalysis(item); drawStar(); drawRecordOrganization(); $('transcribe').disabled = state.cloudBusy || !item.audioAvailable;
+}
+function applySelectedUpdate(item) {
+  if (!item || item.id !== state.selected?.id || state.dirty) return;
+  state.selected = { ...state.selected, ...item, translation: item.translation, study: item.study };
+  $('title').value = state.selected.title || '';
+  $('transcript').value = state.selected.transcript || '';
+  drawRecordMetadata(state.selected);
+  libraryView.update(state.selected);
+  drawAnalysis(state.selected);
+  drawStar();
+  drawRecordOrganization();
 }
 async function imported(fn) { if (state.trashBusy) return; if (!discard()) return; const revision = state.editRevision; const item = await fn(); if (item) { if (state.editRevision === revision) state.dirty = false; await refresh(item.id); if (!item.textOnly || item.transcript?.trim()) document.dispatchEvent(new CustomEvent('beanpod-imported', { detail: item })); status('已保存到本地资料库。'); } }
 $('search').oninput = drawList;
@@ -193,10 +279,40 @@ for (const name of ['summary', 'transcript', 'rewrite']) $(`tab-${name}`).onclic
 function drawRewrites(item) {
   $('rewrite-results').replaceChildren();
   for (const rewrite of item.rewrites || []) {
-    const card = document.createElement('section'); card.className = 'analysis-card';
+    const card = document.createElement('section'); card.className = 'analysis-card rewrite-result';
+    const head = document.createElement('div'); head.className = 'rewrite-result-heading';
     const heading = document.createElement('h3'); heading.textContent = rewrite.name;
     const date = document.createElement('small'); date.textContent = Number.isFinite(rewrite.date) ? new Date(Date.UTC(2001, 0, 1) + rewrite.date * 1000).toLocaleString() : '';
-    const text = document.createElement('p'); text.textContent = rewrite.text; card.append(heading, date, text); $('rewrite-results').append(card);
+    const controls = document.createElement('div'); controls.className = 'rewrite-result-actions';
+    const control = (label, icon, callback, visibleText = false) => {
+      const button = document.createElement('button');
+      button.type = 'button'; button.title = label; button.setAttribute('aria-label', label);
+      button.innerHTML = symbol(icon);
+      if (visibleText) button.append(document.createTextNode(label));
+      button.onclick = () => action(() => callback(button));
+      return button;
+    };
+    controls.append(
+      control('做成视频', 'film', () => window.beanpodUI.openRewriteVideo(rewrite.text), true),
+      control('拷贝改写', 'doc.on.doc', async () => {
+        await navigator.clipboard.writeText(rewrite.text);
+        status('已拷贝改写。');
+      }),
+      control('删除这份改写', 'trash', async button => {
+        const id = item.id;
+        button.disabled = true;
+        try {
+          const saved = await api.removeRewrite(id, rewrite.id);
+          applySelectedUpdate(saved);
+          await refresh();
+          status('已删除改写。');
+        } finally { button.disabled = false; }
+      }),
+    );
+    head.append(heading, date, controls);
+    const text = document.createElement('div'); text.className = 'rewrite-result-text';
+    text.append(formatRecordingMarkdown(rewrite.text ?? ''));
+    card.append(head, text); $('rewrite-results').append(card);
   }
   if (!$('rewrite-results').childElementCount) $('rewrite-results').textContent = '把同一份文字稿，改成另一种表达。';
 }
@@ -272,24 +388,49 @@ $('trash-record').onclick = () => action(async () => {
 });
 
 $('title').oninput = $('transcript').oninput = () => { state.dirty = true; state.editRevision++; };
+$('title').onchange = () => void saveRecordingEdits();
 $('import-audio').onclick = () => action(() => imported(api.importAudio));
 $('import-note').onclick = () => action(() => imported(api.importNote));
 $('new-note').onclick = () => action(() => imported(api.newNote));
-$('editor').onsubmit = event => {
-  event.preventDefault();
-  if (state.saving || state.trashBusy) return;
-  action(async () => {
-    const id = state.selected.id; const revision = state.editRevision;
-    const patch = { title: $('title').value, transcript: $('transcript').value, ...libraryView.patch() };
-    state.saving = true;
+async function saveRecordingEdits() {
+  const id = state.selected?.id;
+  if (id == null || state.trashBusy) return false;
+  while (pendingSave) {
+    if (!await pendingSave || state.selected?.id !== id) return false;
+  }
+  if (!state.dirty) return true;
+  const title = $('title').value.trim();
+  if (!title) {
+    $('title').reportValidity();
+    return false;
+  }
+  const revision = state.editRevision;
+  const patch = { title, transcript: $('transcript').value, ...libraryView.patch() };
+  state.saving = true;
+  pendingSave = (async () => {
     try {
       const saved = await api.update(id, patch);
       const unchanged = state.selected?.id === id && state.editRevision === revision;
-      if (unchanged) { state.selected = { ...state.selected, ...saved }; state.dirty = false; }
+      if (unchanged) {
+        state.dirty = false;
+        applySelectedUpdate(saved);
+      }
       await refresh();
       status(unchanged ? '更改已保存。' : '已保存提交的内容，之后的编辑仍未保存。');
-    } finally { state.saving = false; }
-  });
+      return true;
+    } catch (error) {
+      status(`保存失败：${error.message}`);
+      return false;
+    } finally {
+      state.saving = false;
+      pendingSave = undefined;
+    }
+  })();
+  return pendingSave;
+}
+$('editor').onsubmit = event => {
+  event.preventDefault();
+  void saveRecordingEdits();
 };
 $('export-note').onclick = () => action(async () => { if (state.dirty) { status('请先保存更改，再导出。'); return; } if (await api.exportNote(state.selected.id)) status('Markdown 已导出。'); });
 $('export-audio').onclick = () => action(async () => { if (await api.exportAudio(state.selected.id)) status('音频已导出。'); });
@@ -300,26 +441,27 @@ window.addEventListener('beforeunload', event => {
 
 function drawAnalysis(item) {
   const target = $('analysis'); target.replaceChildren();
-  if (item.summary) { const heading = document.createElement('h3'); heading.textContent = '摘要'; const p = document.createElement('p'); p.textContent = item.summary; const card = document.createElement('section'); card.className = 'analysis-card'; card.append(heading, p); target.append(card); }
-  for (const section of item.sections || []) { const h = document.createElement('h3'); h.textContent = section.heading; const ul = document.createElement('ul'); for (const text of section.items || []) { const li = document.createElement('li'); li.textContent = text; ul.append(li); } const card = document.createElement('section'); card.className = 'analysis-card'; card.append(h, ul); target.append(card); }
+  if (item.summary) { const heading = document.createElement('h3'); heading.textContent = '摘要'; const p = document.createElement('p'); appendInlineMarkdown(p, item.summary); const card = document.createElement('section'); card.className = 'analysis-card'; card.append(heading, p); target.append(card); }
+  for (const section of item.sections || []) { const h = document.createElement('h3'); h.textContent = section.heading; const ul = document.createElement('ul'); for (const text of section.items || []) { const li = document.createElement('li'); appendInlineMarkdown(li, text); ul.append(li); } const card = document.createElement('section'); card.className = 'analysis-card'; card.append(h, ul); target.append(card); }
   if (item.todos?.length) { const h = document.createElement('h3'); h.textContent = '待办'; const ul = document.createElement('ul'); for (const todo of item.todos) { const li = document.createElement('li'); li.className = 'summary-todo'; const text = document.createElement('span'); text.textContent = `${todo.done ? '已完成' : '待完成'} · ${todo.text}`; li.append(todoControl(item.id, todo), text); ul.append(li); } const card = document.createElement('section'); card.className = 'analysis-card'; card.append(h, ul); target.append(card); }
   drawRewrites(item); detailTab(state.detail);
 }
-async function cloudAction(kind) {
+async function cloudAction(kind, numSpeakers) {
   if (state.cloudBusy) return;
-  if (state.dirty || state.saving || state.trashBusy) { status('请先保存更改，再使用云服务。'); return; }
+  if (state.dirty || state.saving || state.trashBusy) { status('请先保存更改，再处理录音。'); return; }
   const id = state.selected.id; const revision = state.editRevision;
   state.cloudBusy = true; $('transcribe').disabled = true; $('analyze').disabled = true; $('rewrite-run').disabled = true; $('cloud-cancel').hidden = false;
   $('rewrite-cancel').hidden = kind !== 'rewrite';
-  status(kind === 'transcribe' ? '正在发送音频并转写…' : kind === 'rewrite' ? '正在改写…' : '正在发送正文并整理…');
+  status(kind === 'speakerRelabel' ? '正在本机重新区分说话人…' : kind === 'transcribe' ? '正在发送音频并转写…' : kind === 'rewrite' ? '正在改写…' : '正在发送正文并整理…');
   try {
-    const token = await api.runCloud(id, kind, kind === 'rewrite' ? { mode: $('rewrite-mode').value, extra: $('rewrite-extra').value } : undefined);
+    const token = kind === 'speakerRelabel' ? await api.runSpeakerRelabel(id, numSpeakers)
+      : await api.runCloud(id, kind, kind === 'rewrite' ? { mode: $('rewrite-mode').value, extra: $('rewrite-extra').value } : undefined);
     if (state.selected?.id !== id || state.editRevision !== revision || state.dirty) { await api.cancelCloud(); status('资料已切换或正文已修改，返回结果已丢弃。'); return; }
     const saved = await api.applyCloud(token);
     const unchanged = state.selected?.id === id && state.editRevision === revision && !state.dirty;
-    if (unchanged) showItem({ ...state.selected, ...saved });
+    if (unchanged) applySelectedUpdate(saved);
     await refresh();
-    status(!unchanged ? '结果已保存，之后的编辑仍未保存。' : kind === 'transcribe' ? '转写已保存。' : kind === 'rewrite' ? '改写已保存。' : '整理结果已保存。');
+    status(!unchanged ? '结果已保存，之后的编辑仍未保存。' : kind === 'speakerRelabel' ? '说话人标记已更新。' : kind === 'transcribe' ? '转写已保存。' : kind === 'rewrite' ? '改写已保存。' : '整理结果已保存。');
   } finally { state.cloudBusy = false; $('transcribe').disabled = !state.selected?.audioAvailable; $('analyze').disabled = false; $('rewrite-run').disabled = false; $('cloud-cancel').hidden = $('rewrite-cancel').hidden = true; }
 }
 $('transcribe').onclick = () => action(() => cloudAction('transcribe'));
@@ -541,8 +683,15 @@ $('project-form').onsubmit = async event => {
   } catch (error) { $('project-dialog-error').textContent = `操作失败：${error.message}`; }
   finally { $('project-confirm').disabled = false; }
 };
-window.beanpodUI = { deleteSelectedDeviceFile, state, api, $, refresh, select, status, action, showLibrary, drawList, allowDiscard: discard, refreshTrash };
+window.beanpodUI = { deleteSelectedDeviceFile, state, api, $, refresh, select, status, action, showLibrary, drawList,
+  runSpeakerRelabel: numSpeakers => cloudAction('speakerRelabel', numSpeakers),
+  allowDiscard: discard, refreshTrash, saveRecordingEdits, applySelectedUpdate };
 libraryView = installLibraryView(window.beanpodUI);
+const sourceFilter = $('filter-origin').closest('label');
+sourceFilter.classList.add('list-source-filter');
+sourceFilter.replaceChildren($('filter-origin'));
+$('filter-origin').setAttribute('aria-label', '来源');
+document.querySelector('.quick-filters').append(sourceFilter);
 installGetSeed({ parent: $('device-panel').querySelector('.panel-content'), ui: window.beanpodUI });
 installXiaomiControls({ parent: $('device-panel').querySelector('.panel-content'), recording, status });
 installWiFiControls({ parent: $('device-panel').querySelector('.panel-content'), api, status, refresh: async () => {
