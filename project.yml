@@ -77,8 +77,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.andyhu.beanpod
-        MARKETING_VERSION: "0.1.27"
-        CURRENT_PROJECT_VERSION: "28"
+        MARKETING_VERSION: "0.1.28"
+        CURRENT_PROJECT_VERSION: "29"
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_IDENTITY: "-"
         ENABLE_HARDENED_RUNTIME: NO
