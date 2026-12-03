@@ -17703,6 +17703,116 @@
           }
         }
       }
+    },
+    "降噪与回声消除": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Noise suppression and echo cancellation"
+          }
+        }
+      }
+    },
+    "降噪、回声消除与自动增益": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Noise suppression, echo cancellation and automatic gain"
+          }
+        }
+      }
+    },
+    "麦克风语音处理未能启动。请更换输入设备，或在设置 → 语音输入中将麦克风处理改为原声后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Microphone voice processing could not start. Try another input device, or select Original audio under Settings → Dictation → Microphone processing and try again."
+          }
+        }
+      }
+    },
+    "麦克风没有开始录音": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Microphone recording did not start"
+          }
+        }
+      }
+    },
+    "Mac 麦克风处理": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac microphone processing"
+          }
+        }
+      }
+    },
+    "麦克风处理": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Microphone processing"
+          }
+        }
+      }
+    },
+    "适用于 Mac 麦克风的录音、混合录音和语音输入，下次录音生效。系统将降噪与回声消除一起启用，效果取决于设备与播放路径，不保证消除其他应用的声音；系统音频轨、密盒和小米遥控器不做此处理。录制音乐或保留环境声时请选择原声。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applies to Mac microphone recordings, mixed recordings and dictation starting with the next recording. macOS enables noise suppression and echo cancellation together. Results depend on the device and playback path; sounds from other apps may remain. System audio tracks, MiBox and Xiaomi remotes are not processed. Choose Original audio when recording music or preserving ambient sound."
+          }
+        }
+      }
+    },
+    "原声（不启用应用语音处理）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original audio (app voice processing off)"
+          }
+        }
+      }
+    },
+    "Voxt 转写音频优化": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voxt audio optimization for transcription"
+          }
+        }
+      }
+    },
+    "80 Hz 高通、语音增益与限幅": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "80 Hz high-pass, speech gain and limiter"
+          }
+        }
+      }
+    },
+    "仅处理送给识别器的音频，保留录音和时间轴。适用于语音输入、实时字幕及所有录音转写。默认关闭；开启后会叠加在系统麦克风处理之后，若已使用系统自动增益，建议将麦克风处理改为降噪与回声消除。实时会话下次开始生效；超过 5 分钟的录音使用连续流式增益以限制内存占用。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Processes only audio sent to speech recognition, preserving recordings and timestamps. Applies to dictation, live captions and all recording transcription. Off by default. Runs after system microphone processing; if system automatic gain is enabled, consider selecting noise reduction and echo cancellation instead. Applies when the next live session starts. Recordings longer than 5 minutes use continuous streaming gain to limit memory use."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

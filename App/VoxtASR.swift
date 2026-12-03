@@ -5,12 +5,15 @@ final class QwenDictationStream {
     private enum State { case new, listening, finishing, closed }
     private var state: State = .new
     private let serverPath: String
+    private let optimizeAudio: Bool
+    private var audioProcessor = VoxtAudioProcessing.Stream()
     private var samples: [Float] = []
     private var preview: Task<Void, Never>?
     private var onPartial: ((String) -> Void)?
 
-    init(serverPath: String) {
+    init(serverPath: String, optimizeAudio: Bool = false) {
         self.serverPath = serverPath
+        self.optimizeAudio = optimizeAudio
     }
 
     func open(onPartial: @escaping (String) -> Void) async throws {
@@ -52,7 +55,7 @@ final class QwenDictationStream {
 
     func append(_ audio: [Float]) throws {
         guard state == .listening else { throw CancellationError() }
-        samples.append(contentsOf: audio)
+        samples.append(contentsOf: optimizeAudio ? audioProcessor.process(audio) : audio)
     }
 
     func finish(samples recording: [Float]? = nil) async throws -> String {
@@ -63,7 +66,13 @@ final class QwenDictationStream {
         try Task.checkCancellation()
         guard state == .finishing else { throw CancellationError() }
         defer { close() }
-        let text = try await QwenASR.shared.transcribe(samples: recording ?? samples, serverPath: serverPath, selection: .qwen)
+        let finalSamples: [Float]
+        if let recording {
+            finalSamples = optimizeAudio ? try await VoxtAudioProcessing.fileAsync(recording) : recording
+        } else { finalSamples = samples }
+        try Task.checkCancellation()
+        guard state == .finishing else { throw CancellationError() }
+        let text = try await QwenASR.shared.transcribe(samples: finalSamples, serverPath: serverPath, selection: .qwen)
         try Task.checkCancellation()
         guard state == .finishing else { throw CancellationError() }
         return text

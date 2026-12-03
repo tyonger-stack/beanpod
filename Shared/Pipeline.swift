@@ -189,6 +189,13 @@ extension BeanStore {
         if needsASR {
             stages[id] = .transcribing(0)
             do {
+                let originalAudio = wavURL(id)
+                #if os(macOS)
+                let asrAudio = try await VoxtASRInput.prepare(originalAudio, enabled: settings.voxtAudioProcessing)
+                defer { if asrAudio != originalAudio { try? FileManager.default.removeItem(at: asrAudio) } }
+                #else
+                let asrAudio = originalAudio
+                #endif
                 let segments: [Segment], engine: String
                 if let source { try checkSpeakerDiarizationSource(source, against: rec) }
                 let asrEngine = diarize ? .qwen : settings.engine
@@ -200,7 +207,7 @@ extension BeanStore {
                         throw CloudASRError.badURL
                     }
                     // 云端转写：录音会发给用户自己填的那家服务商
-                    segments = try await CloudASR.transcribe(wavURL(id), config: asr, language: settings.language) { fraction in
+                    segments = try await CloudASR.transcribe(asrAudio, config: asr, language: settings.language) { fraction in
                         Task { @MainActor [weak self] in
                             if case .transcribing = self?.stages[id] { self?.stages[id] = .transcribing(fraction) }
                         }
@@ -218,15 +225,15 @@ extension BeanStore {
                         }
                     }
                     #if os(macOS)
-                    segments = try await QwenASR.shared.transcribe(wavURL(id), serverPath: settings.llamaServerPath,
+                    segments = try await QwenASR.shared.transcribe(asrAudio, serverPath: settings.llamaServerPath,
                                                                  selection: selection, diarize: diarize, progress: progress)
                     #else
-                    segments = try await QwenASR.shared.transcribe(wavURL(id), serverPath: settings.llamaServerPath,
+                    segments = try await QwenASR.shared.transcribe(asrAudio, serverPath: settings.llamaServerPath,
                                                                  selection: selection, progress: progress)
                     #endif
                     engine = selection.asrName
                 } else {
-                    let text = try await Transcriber.transcribe(wavURL(id), language: settings.language)
+                    let text = try await Transcriber.transcribe(asrAudio, language: settings.language)
                     segments = text.isEmpty ? [] : [Segment(start: 0, text: text)]
                     engine = "系统语音识别"
                 }
@@ -686,6 +693,7 @@ extension BeanStore {
         #if os(macOS)
         let streaming = settings.localASRModel == .qwen
         let captionSession = UUID()
+        let audioProcessor = settings.voxtAudioProcessing ? VoxtAudioProcessing.Windows() : nil
         liveCaptionSession = streaming ? captionSession : nil
         liveProvisional = nil
         #endif
@@ -724,9 +732,9 @@ extension BeanStore {
                 if streaming {
                     guard self.liveCaptionSession == captionSession else { break }
                     await self.liveStreamingStep(cursor: &cursor, origin: &origin, previewEnd: &previewEnd,
-                        session: captionSession, final: flush)
+                        session: captionSession, final: flush, audioProcessor: audioProcessor)
                 } else {
-                    await self.liveStep(cursor: &cursor, origin: &origin, final: flush)
+                    await self.liveStep(cursor: &cursor, origin: &origin, final: flush, audioProcessor: audioProcessor)
                 }
                 #else
                 await self.liveStep(cursor: &cursor, origin: &origin, final: flush)
@@ -736,9 +744,9 @@ extension BeanStore {
             #if os(macOS)
             if streaming {
                 await self?.liveStreamingStep(cursor: &cursor, origin: &origin, previewEnd: &previewEnd,
-                    session: captionSession, final: true)
+                    session: captionSession, final: true, audioProcessor: audioProcessor)
             } else {
-                await self?.liveStep(cursor: &cursor, origin: &origin, final: true)
+                await self?.liveStep(cursor: &cursor, origin: &origin, final: true, audioProcessor: audioProcessor)
             }
             #else
             await self?.liveStep(cursor: &cursor, origin: &origin, final: true)
@@ -788,7 +796,7 @@ extension BeanStore {
     }
 
     /// 看看攒下的声音够不够切一段：说话停顿了，或者已经攒了 12 秒，就转成字。
-    private func liveStep(cursor: inout UInt32?, origin: inout UInt32?, final: Bool) async {
+    private func liveStep(cursor: inout UInt32?, origin: inout UInt32?, final: Bool, audioProcessor: VoxtAudioProcessing.Windows? = nil) async {
         guard let capture = live, let first = capture.firstSequence else { return }
         if cursor == nil { cursor = first; origin = first }
         guard let start = cursor, let base = origin else { return }
@@ -821,8 +829,9 @@ extension BeanStore {
             live = kept
         }
         livePending = Double(Int(n) - cut) * 0.02
-        guard Self.hasSpeech(piece) else { return }                         // 这一段没人说话，不送去识别
-        guard let text = try? await QwenASR.shared.transcribe(samples: piece, serverPath: settings.llamaServerPath, selection: settings.localASRModel),
+        let asrSamples = audioProcessor?.process(piece, start: Int(start) * 320) ?? piece
+        guard Self.hasSpeech(asrSamples) else { return }                         // 这一段没人说话，不送去识别
+        guard let text = try? await QwenASR.shared.transcribe(samples: asrSamples, serverPath: settings.llamaServerPath, selection: settings.localASRModel),
               !text.isEmpty, !Self.isFiller(text) else { return }
         liveSegments.append(Segment(start: Double(start - base) * 0.02, text: applyVocabulary(text)))
         addLog("实时转写 [\(clock(Double(start - base) * 0.02))] \(cut) 帧：\(text)")
@@ -830,7 +839,7 @@ extension BeanStore {
 
     #if os(macOS)
     private func liveStreamingStep(cursor: inout UInt32?, origin: inout UInt32?, previewEnd: inout UInt32?,
-                                   session: UUID, final: Bool) async {
+                                   session: UUID, final: Bool, audioProcessor: VoxtAudioProcessing.Windows? = nil) async {
         guard !Task.isCancelled, liveCaptionSession == session,
               let capture = live, let first = capture.firstSequence else { return }
         if origin == nil { origin = first }
@@ -857,10 +866,11 @@ extension BeanStore {
         let count = min(Int(n), cut ?? Int(n))
         guard count > 0 else { return }
         let piece = Array(samples.prefix(count * 320))
+        let asrSamples = audioProcessor?.process(piece, start: Int(start) * 320) ?? piece
         var text: String?
-        if Self.hasSpeech(piece) {
+        if Self.hasSpeech(asrSamples) {
             previewEnd = start + n
-            text = try? await QwenASR.shared.transcribe(samples: piece, serverPath: settings.llamaServerPath, selection: .qwen)
+            text = try? await QwenASR.shared.transcribe(samples: asrSamples, serverPath: settings.llamaServerPath, selection: .qwen)
         }
         guard !Task.isCancelled, liveCaptionSession == session, live?.id == capture.id,
               live?.frames[start] != nil else { return }

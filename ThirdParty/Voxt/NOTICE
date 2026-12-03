@@ -9,3 +9,13 @@ commit 748cf55, licensed for VoxtNew under the Apache License 2.0.
 Upstream: https://github.com/sgl-project/sglang-omni/tree/f494d63a5d2651e25454d67ba7f402039c5e8cfa/Voxt
 Upstream files: internal/omni/live.go, live_result.go, process.go, and policy.go.
 License: Apache License, Version 2.0. See LICENSE.
+
+Includes a modified Swift adaptation of internal/dsp/highpass.go, level.go,
+params.go and internal/vad/vad.go from the same upstream revision.
+Shared/VoxtAudioProcessing.swift uses the default 16 kHz parameters, converts
+Float samples through PCM16, and adds position-based caching for revised
+caption windows. Silence compaction and trimming are not used. Original
+recordings are preserved; only ASR input copies are processed.
+
+Recordings longer than five minutes use the upstream continuous streaming
+leveler instead of one whole-recording gain, with bounded audio buffers.
