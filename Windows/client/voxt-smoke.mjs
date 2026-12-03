@@ -51,13 +51,15 @@ try {
  });
  assert.ok(result.samples>0);assert.ok(result.changed);assert.ok(result.sameLength);assert.ok(result.closed);
  await settings.evaluate(()=>window.beanpodI18n.setLanguage('zh-Hans'));
- assert.equal(await settings.locator('#voxt-settings h2').textContent(),'Voxt 转写音频优化');
+ assert.equal(await settings.locator('#voxt-settings h2').textContent(),'转写音频优化');
  assert.ok((await settings.locator('#voxt-settings').innerText()).includes('超过 5 分钟'));
+ assert.ok(!/voxt/i.test(await settings.locator('#general').innerText()));
  assert.ok(!(await settings.locator('#voxt-settings').innerText()).includes('Optimize ASR input'));
  await settings.locator('#audio-voxtOptimization').scrollIntoViewIfNeeded();await settings.screenshot({path:path.join(out,'settings-voxt-zh.png'),fullPage:true});
  await settings.evaluate(()=>window.beanpodI18n.setLanguage('en'));
- assert.equal(await settings.locator('#voxt-settings h2').textContent(),'Voxt ASR audio optimization');
+ assert.equal(await settings.locator('#voxt-settings h2').textContent(),'ASR audio optimization');
  assert.ok((await settings.locator('#voxt-settings').innerText()).includes('longer than 5 minutes'));
+ assert.ok(!/voxt/i.test(await settings.locator('#general').innerText()));
  assert.ok(!/[\u3400-\u9fff]/u.test(await settings.locator('#voxt-settings').innerText()));
  await settings.screenshot({path:path.join(out,'settings-voxt-en.png'),fullPage:true});
  await writeFile(path.join(out,'electron-smoke.json'),JSON.stringify({command:'node client/voxt-smoke.mjs',packaged,defaultOff:true,persisted:true,capturePreference:true,actualIPCProcessedPayload:true,noDoubleProcessing:true,offSnapshotPreserved:true,chineseRendering:true,englishRendering:true,result,limitation:'Electron/Chromium fake microphone on macOS. Physical Windows device and recognition quality not verified.'},null,2));

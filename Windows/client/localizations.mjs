@@ -2110,7 +2110,7 @@ export const translations = {
   "回声消除": "Echo cancellation",
   "尝试减少扬声器声音被麦克风再次录入。": "Attempt to reduce speaker audio picked up by the microphone.",
   "下次麦克风录音和语音输入生效，保存的声音也会经过处理。关闭全部三项会请求停用语音处理，实际状态由设备和浏览器决定。电脑声音、密盒录音和导入文件不受影响；声卡自身的处理仍由系统控制。回声消除效果取决于设备和播放来源。": "Applies to the next microphone recording and dictation, including saved audio. Turning all three off requests disabled speech processing; the actual state depends on the device and browser. Computer audio, Mi Box recordings and imported files are unaffected; hardware processing remains controlled by the system. Echo cancellation depends on the device and playback source.",
-  "Voxt 转写音频优化": "Voxt ASR audio optimization",
+  "转写音频优化": "ASR audio optimization",
   "优化识别输入": "Optimize ASR input",
   "80 Hz 高通、语音增益和限幅。默认关闭，仅处理识别副本，不改动保存的录音或时间轴。": "80 Hz high-pass, speech gain and limiter. Off by default. Only the ASR copy is processed; saved audio and timestamps stay unchanged.",
   "适用于录音、听写和导入文件的转写。可与麦克风自动增益叠加，建议单独比较后启用。实时预览在下次录音生效。": "Applies to recording, dictation and imported audio transcription. It can stack with microphone AGC; compare separately before enabling. Live previews use the setting at recording start.",
