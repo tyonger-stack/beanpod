@@ -73,3 +73,12 @@ export function transcriptForAnalysis(record, mode) {
   return ['local','analysis'].includes(mode) && record.segments?.length
     ? record.segments.map(segment=>segment.clean ?? segment.text).join('\n') : record.transcript;
 }
+
+export async function polishAfterSummary(library, saved, { source = saved, mode = 'off', config, ...options } = {}) {
+  if (mode !== 'off' || !config || !source.segments?.some(segment => segment.clean == null)) return saved;
+  const raw = source.segments.map(segment => segment.clean == null ? segment.text : '');
+  const polished = await assistTranscript(raw, { ...options, config, mode: config.provider === 'llama' ? 'local' : 'analysis' });
+  const cleaned = polished.map((text, index) => text !== raw[index] ? correctTranscript(text, options.vocabulary) : '');
+  if (!cleaned.some(Boolean)) return saved;
+  return library.applyMissingClean(saved.id, source.segments, cleaned);
+}

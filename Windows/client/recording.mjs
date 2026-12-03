@@ -25,6 +25,7 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
     onPause: () => togglePause(), onResume: () => togglePause(), onFinish: finish,
     onMark: mark, onVocabulary: () => api.openSettings('vocabulary'), onError: error => status(error.message)
   });
+  const playbackBlocked = () => Boolean(local && ['system', 'both'].includes(local.mode) && ['requesting', 'recording', 'paused'].includes(local.phase));
   function current() {
     if (local) return local;
     return active(remote.phase) ? remote : null;
@@ -59,9 +60,7 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
     record.textContent = active(phase) ? stageClock(seconds) + (phase === 'paused' ? '　已暂停' : '　录音中') :
       ({ requesting: '取消录音', saving: '正在保存录音…', retry: '重试保存录音' })[phase] || '开始录音';
     record.title = active(phase) ? '回到录音舞台' : record.textContent;
-    const blockPlayer = local && ['system', 'both'].includes(mode) && ['requesting', 'recording', 'paused'].includes(phase);
-    player.controls = !blockPlayer;
-    if (blockPlayer && !player.paused) player.pause();
+    if (playbackBlocked() && !player.paused) player.pause();
     stage.update({
       phase: active(phase) || phase === 'saving' ? phase : 'idle', sourceKind: mode, canPause: mode !== 'xiaomi', sourceName: local?.sourceName || names[mode],
       elapsed: seconds, levels: local?.levels || remote.levels || [], levelTotal: local?.levelTotal || remote.levelTotal || 0, marks: local?.marks || remote.marks || [],
@@ -245,7 +244,7 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
   });
   record.onclick = activate;
   source.onchange = () => { $('capture-notice').hidden = !['system', 'both'].includes(source.value); render(); };
-  player.addEventListener('play', () => { if (!player.controls) player.pause(); });
+  player.addEventListener('play', () => { if (playbackBlocked()) player.pause(); });
   document.addEventListener('keydown', event => {
     if (event.isComposing || event.repeat || (!event.ctrlKey && !event.metaKey) || event.shiftKey || event.altKey) return;
     const key = event.key.toLowerCase();

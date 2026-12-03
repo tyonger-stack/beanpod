@@ -1,3 +1,4 @@
+import { installTranscriptPane } from './transcript-pane.mjs';
 import { symbol } from './symbols.mjs';
 import { dashboardStats, renderDashboardStats } from './dashboard-stats.mjs';
 import { installRecordingToolbar } from './recording-toolbar.mjs';
@@ -23,13 +24,18 @@ export function dashboard(items, now = Date.now()) {
 export function installLibraryView(ui) {
   const { state, api, $, action, status, refresh, select, drawList } = ui;
   installRecordingToolbar(ui, scenes);
+  const search = $('search');
+  const searchField = document.createElement('div'); searchField.className = 'recording-search';
+  searchField.innerHTML = symbol('magnifyingglass');
+  search.before(searchField); searchField.append(search);
   const organization = document.querySelector('.record-organization');
   const organizeMenu = document.createElement('details'); organizeMenu.className = 'native-overflow organize-menu';
-  const organizeSummary = document.createElement('summary'); organizeSummary.textContent = '分类与标签';
+  const organizeSummary = document.createElement('summary'); organizeSummary.title = '分类与标签';
+  organizeSummary.innerHTML = symbol('plus'); organizeSummary.append('标签');
   const organizeBody = document.createElement('div'); organizeBody.className = 'native-menu';
   for (const child of [...organization.children]) if (child.id !== 'record-tags') organizeBody.append(child);
   organizeMenu.append(organizeSummary, organizeBody); organization.append(organizeMenu);
-  let segments = [], marks = [], speakers = [], loopIndex = null, segmentView = 'raw', waveform = null, waveID = null;
+  let marks = [], waveform = null, waveID = null;
   const chosen = new Set();
   const dirty = () => { state.dirty = true; state.editRevision++; };
   const button = (text, fn) => { const element = document.createElement('button'); element.type = 'button'; element.textContent = text; element.onclick = fn; return element; };
@@ -92,7 +98,7 @@ export function installLibraryView(ui) {
   transport.append(play, $('skip-back'), $('skip-forward'), $('play-waveform'), clock, speed, extras);
   dock.prepend(transport); dock.querySelector('.playback-controls').remove();
   updateTransport();
-  const seekAndPlay = time => action(async () => { player.currentTime = Math.max(0, time); await player.play(); });
+  const seekAndPlay = time => action(() => ui.playback.playAt(Math.max(0, time)));
   const skip = delta => { const duration = Number.isFinite(player.duration) ? player.duration : waveform?.duration || state.selected?.duration || Infinity; return seekAndPlay(Math.min(Math.max(0, duration - .2), player.currentTime + delta)); };
   for (const [id, label, direction] of [['skip-back', '后退 15 秒', -1], ['skip-forward', '前进 15 秒', 1]]) {
     const control = $(id); control.setAttribute('aria-label', label); control.title = label;
@@ -114,39 +120,45 @@ export function installLibraryView(ui) {
     drawList();
   }
   $('add-mark').onclick = () => action(() => persistMark('add', player.currentTime || 0));
-  $('stop-loop').onclick = () => { loopIndex = null; $('loop-status').textContent = ''; };
-  player.addEventListener('timeupdate', () => {
-    drawWaveform();
-    if (loopIndex === null || !segments[loopIndex]) return;
-    const start = segments[loopIndex].start;
-    const end = segments[loopIndex].end ?? segments[loopIndex+1]?.start ?? player.duration;
-    if (Number.isFinite(end) && end > start && player.currentTime >= end) player.currentTime = start;
-  });
-  player.addEventListener('ended', () => { if (loopIndex !== null && segments[loopIndex]) { player.currentTime = segments[loopIndex].start; action(() => player.play()); } });
+  player.addEventListener('timeupdate', drawWaveform);
   const wave = $('play-waveform');
   function drawWaveform() {
     wave.hidden = !waveform;
     if (!waveform) return;
-    const width = wave.clientWidth || 600, height = 72, ratio = devicePixelRatio || 1;
+    const width = wave.clientWidth, height = wave.clientHeight, ratio = devicePixelRatio || 1;
+    if (!width || !height) return;
     wave.width = width * ratio; wave.height = height * ratio;
     const context = wave.getContext('2d'); context.scale(ratio, ratio);
-    const style = getComputedStyle(wave), progress = player.currentTime / waveform.duration;
-    for (let index = 0; index < waveform.peaks.length; index++) {
-      const x = index / waveform.peaks.length * width, h = Math.max(2, waveform.peaks[index] * 60);
-      context.fillStyle = index / waveform.peaks.length <= progress ? style.getPropertyValue('--rose') : style.getPropertyValue('--muted');
-      context.fillRect(x, (height-h)/2, Math.max(1,width/waveform.peaks.length-1), h);
+    const style = getComputedStyle(wave);
+    const played = style.getPropertyValue('--rose');
+    const idle = style.getPropertyValue('--waveform-idle');
+    const step = width / waveform.peaks.length;
+    const progress = Math.min(1, player.currentTime / waveform.duration);
+    for (const [index, peak] of waveform.peaks.entries()) {
+      const barHeight = Math.max(2, Math.min(1, Math.sqrt(peak) * 1.4) * height);
+      context.fillStyle = index * step <= progress * width ? played : idle;
+      context.beginPath();
+      context.roundRect(index * step, (height - barHeight) / 2, Math.max(1.5, step * .6), barHeight, 1.5);
+      context.fill();
     }
-    context.fillStyle = '#d48b00';
-    for (const mark of marks) { const x = mark / waveform.duration * width; context.fillRect(x-1,4,2,64); context.beginPath(); context.arc(x,6,4,0,Math.PI*2); context.fill(); }
-    context.fillStyle = style.getPropertyValue('--rose'); context.fillRect(progress*width,0,2,height);
+    context.fillStyle = style.getPropertyValue('--muted');
+    for (const segment of state.selected?.segments || []) context.fillRect(segment.start / waveform.duration * width, height - 3, 1, 3);
+    context.fillStyle = played;
+    for (const mark of marks) {
+      const x = Math.min(mark / waveform.duration, 1) * width;
+      context.fillRect(x - .75, 0, 1.5, height);
+      context.beginPath(); context.arc(x, 3, 3, 0, Math.PI * 2); context.fill();
+    }
     wave.setAttribute('aria-valuemax',String(waveform.duration));wave.setAttribute('aria-valuenow',String(player.currentTime));
   }
-  const seekPointer = event => { if (waveform) player.currentTime = Math.max(0, Math.min(waveform.duration, (event.clientX-wave.getBoundingClientRect().left)/wave.clientWidth*waveform.duration)); };
-  wave.onpointerdown = event => { if (!waveform) return; wave.setPointerCapture(event.pointerId); seekPointer(event); };
+  const pointerTime = event => waveform.duration * Math.max(0, Math.min(1, (event.clientX - wave.getBoundingClientRect().left) / wave.clientWidth));
+  const seekPointer = event => { if (waveform) player.currentTime = pointerTime(event); };
+  wave.onpointerdown = event => { if (!waveform) return; wave.setPointerCapture(event.pointerId); seekAndPlay(pointerTime(event)); };
   wave.onpointermove = event => { if (wave.hasPointerCapture(event.pointerId)) seekPointer(event); };
   wave.onpointerup = event => { if (wave.hasPointerCapture(event.pointerId)) { seekPointer(event); wave.releasePointerCapture(event.pointerId); } };
   wave.onkeydown = event => { if (!waveform || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return; event.preventDefault(); if (event.key === 'Home') seekAndPlay(0); else if (event.key === 'End') seekAndPlay(Math.max(0, waveform.duration - .2)); else skip(event.key === 'ArrowRight' ? 15 : -15); };
   new ResizeObserver(drawWaveform).observe(wave);
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', drawWaveform);
   async function loadWaveform(item) {
     waveID = item.id; waveform = null; drawWaveform(); $('waveform-status').textContent = item.audioAvailable ? '正在读取波形…' : '';
     if (!item.audioAvailable) return;
@@ -163,26 +175,7 @@ export function installLibraryView(ui) {
       chip.lastChild.setAttribute('aria-label', `移除重点 ${index+1}`); $('play-marks').append(chip);
     }
   }
-  function drawSegments() {
-    $('segment-list').replaceChildren(); $('segment-editor').hidden = !segments.length;
-    $('transcript').readOnly = segments.length > 0;
-    $('segment-hint').hidden = !segments.length;
-    for (const [index,segment] of segments.entries()) {
-      const row = document.createElement('section'); row.className = 'segment-row';
-      const start = document.createElement('input'); start.type = 'number'; start.min = '0'; start.step = '0.1'; start.value = segment.start; start.setAttribute('aria-label', `第 ${index+1} 句开始秒数`);
-      const speaker = document.createElement('select'); speaker.setAttribute('aria-label', `第 ${index+1} 句说话人`); speaker.add(new Option('未标记',''));
-      for (let i = 0; i < Math.max(speakers.length, ...segments.map(s => (s.speaker ?? -1) + 1), 2); i++) speaker.add(new Option(speakers[i] || `说话人 ${i+1}`, String(i)));
-      speaker.value = segment.speaker == null ? '' : String(segment.speaker);
-      const text = document.createElement('textarea'); text.value = segmentView === 'clean' ? segment.clean ?? segment.text : segment.text; text.setAttribute('aria-label', `第 ${index+1} 句文字`);
-      const change = () => { segments[index] = { ...segments[index], start: Number(start.value), speaker: speaker.value === '' ? null : Number(speaker.value) }; if (segmentView === 'clean') segments[index].clean = text.value; else { segments[index].text = text.value; if (text.value !== segment.text) delete segments[index].clean; } $('transcript').value = segments.map(s => s.text).join('\n'); dirty(); };
-      start.oninput = speaker.onchange = text.oninput = change;
-      row.append(start, speaker, button('定位', () => { player.currentTime = segments[index].start; }), button('单句循环', () => { loopIndex = index; player.currentTime = segments[index].start; $('loop-status').textContent = `循环第 ${index+1} 句`; action(() => player.play()); }), text);
-      $('segment-list').append(row);
-    }
-    $('speaker-names').value = speakers.join('\n');
-  }
-  $('segment-version').onchange = () => { segmentView = $('segment-version').value; drawSegments(); };
-  $('speaker-names').oninput = () => { speakers = $('speaker-names').value.split('\n'); dirty(); };
+  const transcriptPane = installTranscriptPane(ui, persistMark);
   return {
     filter(items) {
       const current = filters();
@@ -207,7 +200,7 @@ export function installLibraryView(ui) {
       $('batch-bar').hidden = !state.multiSelect; $('batch-mode').textContent = state.multiSelect ? '完成' : '选择'; $('batch-count').textContent = `已选 ${chosen.size} 条`;
       $('batch-project').replaceChildren(new Option('未归类',''),...state.projects.map(p => new Option(p.name,p.id)));
       $('tag-actions').hidden = state.route.kind !== 'tag';
-      const origin = $('filter-origin').value; $('filter-origin').replaceChildren(new Option('所有来源',''),...[...new Set(state.items.map(item => item.origin || '密盒'))].map(value => new Option(value,value))); $('filter-origin').value = origin;
+      const origin = $('filter-origin').value; $('filter-origin').replaceChildren(new Option('来源',''),...[...new Set(state.items.map(item => item.origin || '密盒'))].map(value => new Option(value,value))); $('filter-origin').value = origin;
       for (const control of $('batch-bar').querySelectorAll('button')) control.disabled = Boolean(state.batchBusy);
     },
     overview() {
@@ -225,7 +218,8 @@ export function installLibraryView(ui) {
       } });
       $('overview-queue').textContent = `待整理 ${stats.pending} 条 · ${state.cloudBusy ? '正在处理' : '空闲'}`;
     },
-    selection(item) { document.querySelector('.player-dock').hidden = !item.audioAvailable; void loadWaveform(item); segments = structuredClone(item.segments || []); marks = [...(item.marks || [])]; speakers = [...(item.speakers || [])]; loopIndex = null; $('loop-status').textContent = ''; $('personal-notes').value = item.notes || ''; $('record-scene').value = item.scene || ''; drawSegments(); drawMarks(); },
-    patch() { return { ...(segments.length ? { segments, speakers } : {}), notes: $('personal-notes').value, scene: $('record-scene').value || null, sceneLocked: Boolean($('record-scene').value) }; }
+    selection(item) { document.querySelector('.player-dock').hidden = !item.audioAvailable; void loadWaveform(item); marks = [...(item.marks || [])]; $('personal-notes').value = item.notes || ''; $('record-scene').value = item.scene || ''; transcriptPane.selection(item); drawMarks(); },
+    update(item) { transcriptPane.update(item); marks = [...(item.marks || [])]; drawMarks(); },
+    patch() { return { ...transcriptPane.patch(), notes: $('personal-notes').value, scene: $('record-scene').value || null, sceneLocked: Boolean($('record-scene').value) }; }
   };
 }

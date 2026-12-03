@@ -43,6 +43,10 @@ const icons = {
   memo: '<path d="M7 15v-2a6 6 0 1 1 6 0v2ZM7 18h6"/>',
   other: '<path d="M2 8v4m4-8v12m4-15v18m4-15v12m4-8v4"/>',
 };
+export function sceneSymbol(scene) {
+  const path = Object.hasOwn(icons, scene) ? icons[scene] : icons.other;
+  return `<svg class="app-symbol scene-symbol" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+}
 const node = (tag, text, className) => { const element = document.createElement(tag); if (text != null) element.textContent = text; if (className) element.className = className; return element; };
 function chart(days) {
   const ns = 'http://www.w3.org/2000/svg';
@@ -79,7 +83,7 @@ export function renderDashboardStats(stats, { $, onScene }) {
   const scenes = stats.scenes.filter(scene => scene.count);
   for (const scene of scenes) {
     const row = node('button', null, 'stats-scene'); row.type = 'button'; row.dataset.scene = scene.key;
-    const icon = node('span', null, 'stats-scene-icon'); icon.innerHTML = `<svg class="app-symbol" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${icons[scene.key]}</svg>`; icon.setAttribute('aria-hidden', 'true');
+    const icon = node('span', null, 'stats-scene-icon'); icon.innerHTML = sceneSymbol(scene.key);
     const track = node('span', null, 'stats-scene-track'), fill = node('span', null, 'stats-scene-fill');
     fill.style.width = `${100 * scene.count / scenes[0].count}%`; track.append(fill);
     row.append(icon, node('span', scene.name, 'stats-scene-name'), track, node('span', `${scene.count} 条 · ${spokenDuration(scene.seconds)}`, 'stats-scene-count'));

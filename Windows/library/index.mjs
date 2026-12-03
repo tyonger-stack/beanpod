@@ -2,6 +2,19 @@ import { promises as fs, constants } from 'node:fs';
 import path from 'node:path';
 import { randomUUID, randomInt } from 'node:crypto';
 
+const segmentSource = segments => Array.isArray(segments)
+  ? segments.map(segment => [segment?.start, segment?.end ?? null, segment?.text, segment?.clean ?? null])
+  : [];
+
+export function correctionOptions(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).some(key => !['from', 'to', 'everywhere', 'remember'].includes(key))) throw new Error('Invalid correction');
+  const { from, to, everywhere = false, remember = false } = value;
+  if (typeof from !== 'string' || !from.length || from.length > 200 || typeof to !== 'string' || to.length > 200 ||
+      from === to || typeof everywhere !== 'boolean' || typeof remember !== 'boolean') throw new Error('Invalid correction');
+  return { from, to, everywhere, remember };
+}
+
 const epoch = Date.UTC(2001, 0, 1);
 const queues = new Map();
 const extensions = new Set(['.wav', '.ogg', '.mp3', '.m4a', '.aac', '.flac', '.webm', '.mp4']);
@@ -80,7 +93,7 @@ export class RecordingLibrary {
     finally { if (queues.get(root) === pending) queues.delete(root); }
   }
 
-  async mutate(operation) {
+  async mutate(operation, { beforeCommit } = {}) {
     return this.withLock(async root => {
       const records = await this.read(root);
       const result = await operation(records, root);
@@ -90,6 +103,7 @@ export class RecordingLibrary {
         const handle = await fs.open(temporary, 'wx', 0o600);
         try { await handle.writeFile(JSON.stringify(records, null, 2) + '\n'); await handle.sync(); }
         finally { await handle.close(); }
+        beforeCommit?.();
         await fs.rename(temporary, path.join(root, 'library.json'));
       } finally { await fs.rm(temporary, { force: true }); }
       return result;
@@ -104,7 +118,7 @@ export class RecordingLibrary {
     return record;
   }
 
-  async update(id, patch, { checkSource = false, sourceTranscript, preserveAnalysis = false } = {}) {
+  async update(id, patch, { checkSource = false, sourceTranscript, sourceSpeakerState, preserveAnalysis = false, beforeCommit } = {}) {
     idValue(id);
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('Invalid recording patch');
     for (const key of Object.keys(patch)) if (!editable.has(key)) throw new Error(`Field cannot be edited: ${key}`);
@@ -130,7 +144,9 @@ export class RecordingLibrary {
     return this.mutate(records => {
       const record = records.find(item => item.id === id);
       if (!record) throw new Error('Recording not found');
+      beforeCommit?.();
       if (checkSource && record.transcript !== sourceTranscript) throw new Error('正文已修改，结果已丢弃');
+      if (sourceSpeakerState !== undefined && JSON.stringify([record.segments, record.speakers]) !== sourceSpeakerState) throw new Error('分段或说话人已修改，结果已丢弃');
       if ('transcript' in copy && copy.transcript !== (record.transcript ?? '') && Array.isArray(record.segments) && record.segments.length && !('segments' in copy)) {
         throw new Error('请通过分句编辑修改带分句时间戳的文字稿，以保留分句信息');
       }
@@ -143,9 +159,73 @@ export class RecordingLibrary {
         }
       }
       const changedText = 'transcript' in copy && copy.transcript !== (record.transcript ?? '');
-      const changedSegments = 'segments' in copy && JSON.stringify(copy.segments) !== JSON.stringify(record.segments || []);
+      const changedSegments = 'segments' in copy && JSON.stringify(segmentSource(copy.segments)) !== JSON.stringify(segmentSource(record.segments));
       if (changedText || changedSegments) { delete record.translation; delete record.study; }
       Object.assign(record, copy);
+      return record;
+    }, { beforeCommit });
+  }
+
+  async replaceTranscriptWords(id, options) {
+    idValue(id);
+    const { from, to, everywhere } = correctionOptions(options);
+    return this.mutate(records => {
+      const recording = records.find(record => record.id === id);
+      if (!recording) throw new Error('Recording not found');
+      let count = 0;
+      const changedIds = [];
+      for (const record of records) {
+        if (!everywhere && record.id !== id) continue;
+        let changed = false;
+        const replace = (text, countRaw = false) => {
+          const parts = text.split(from);
+          if (parts.length > 1) changed = true;
+          if (countRaw) count += parts.length - 1;
+          return parts.join(to);
+        };
+        if (record.segments?.length) {
+          for (const segment of record.segments) {
+            segment.text = replace(segment.text, true);
+            if (typeof segment.clean === 'string') segment.clean = replace(segment.clean);
+          }
+          if (changed) record.transcript = record.segments.map(segment => segment.text).join('\n');
+        } else if (typeof record.transcript === 'string') record.transcript = replace(record.transcript, true);
+        if (changed) {
+          delete record.translation;
+          delete record.study;
+          changedIds.push(record.id);
+        }
+      }
+      return { count, recording, changedIds };
+    });
+  }
+
+  async applyMissingClean(id, source, cleaned) {
+    idValue(id);
+    return this.mutate(records => {
+      const record = records.find(item => item.id === id);
+      if (!record) throw new Error('Recording not found');
+      let changed = false;
+      if (record.segments?.length === source.length && cleaned.length === source.length) {
+        record.segments.forEach((segment, index) => {
+          if (segment.clean != null || !cleaned[index] || JSON.stringify(segment) !== JSON.stringify(source[index])) return;
+          segment.clean = cleaned[index];
+          changed = true;
+        });
+      }
+      if (changed) { delete record.translation; delete record.study; }
+      return record;
+    });
+  }
+
+  async removeRewrite(id, rewriteId) {
+    idValue(id);
+    if (typeof rewriteId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rewriteId)) throw new Error('Invalid rewrite ID');
+    return this.mutate(records => {
+      const record = records.find(item => item.id === id);
+      if (!record) throw new Error('Recording not found');
+      if (record.rewrites != null && !Array.isArray(record.rewrites)) throw new Error('Invalid existing rewrites');
+      if (record.rewrites) record.rewrites = record.rewrites.filter(item => item.id !== rewriteId);
       return record;
     });
   }

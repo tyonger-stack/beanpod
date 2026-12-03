@@ -10,6 +10,7 @@ import { mkdtemp, mkdir, readFile, rename, rm, writeFile, stat } from 'node:fs/p
 import os from 'node:os';
 import { installDeviceController } from './device-controller.mjs';
 import { randomUUID } from 'node:crypto';
+import { runQwenDiarization, runSpeakerRelabel, validateSpeakerCount } from '../local/speaker-diarization.mjs';
 import { transcribeFile, analyzeTranscript, testModel } from '../cloud/index.mjs';
 import { localizeDialog, translateUI, resolveLanguage } from './i18n-core.mjs';
 import { registerGetSeed } from '../getseed/main.mjs';
@@ -22,7 +23,8 @@ import { ProjectOrganizer } from '../organize/index.mjs';
 import { registerWorkbench } from '../workbench/main.mjs';
 import { registerDesktop } from '../workbench/desktop.mjs';
 import { assistLiveCaption } from '../workbench/live-transcript-assist.mjs';
-import { assistASR, transcriptForAnalysis } from '../workbench/transcript-assist.mjs';
+import { registerTranscriptCorrections } from '../library/transcript-corrections.mjs';
+import { assistASR, transcriptForAnalysis, polishAfterSummary } from '../workbench/transcript-assist.mjs';
 import { polishDictation } from '../workbench/dictation-prompt.mjs';
 import { chatJSON, chatText } from '../workbench/knowledge.mjs';
 import {registerRuntimeSettings} from '../local/runtime-settings.mjs';
@@ -62,6 +64,7 @@ function desktopFrame(settings) {
 }
 const assets = new Map(['index.html', 'renderer.js', 'style.css', 'audio-capture.mjs', 'recording.mjs', 'live-transcript-assist.mjs', 'keep-card.mjs', 'stage.mjs', 'stage.css', 'settings.html', 'settings.mjs', 'settings.css'].map(name => [`/${name}`, path.join(here, name)]));
 for (const name of ['startup.mjs', 'recording-toolbar.mjs', 'dashboard-stats.mjs', 'dashboard-stats.css']) assets.set('/' + name, path.join(here, name));
+for (const name of ['transcript-pane.mjs', 'transcript-playback.mjs', 'recording-markdown.mjs']) assets.set('/' + name, path.join(here, name));
 assets.set('/bridge/renderer.mjs', path.join(here, '../bridge/renderer.mjs'));
 assets.set('/wifi-controls.mjs', path.join(here, 'wifi-controls.mjs'));
 assets.set('/xiaomi-controls.mjs', path.join(here, 'xiaomi-controls.mjs'));
@@ -150,8 +153,10 @@ function refreshAppMenu() {
   installAppMenu({Menu,app,openWorkbench,preferences:()=>preferences,notch:()=>notch});
 }
 function savePreferences(patch) {
-  validatePreferences(patch);
+  if (typeof patch !== 'function') validatePreferences(patch);
   const save=preferenceWrite.then(async()=>{
+    if (typeof patch === 'function') patch = patch(preferences);
+    validatePreferences(patch);
     const next={...preferences,...patch};
     const file=path.join(app.getPath('userData'),'preferences.json');
     await writeFile(file+'.tmp',JSON.stringify(next));
@@ -419,31 +424,66 @@ async function registerIPC() {
     cloudConfig = { baseURL, key: textValue(config.key, 8192), transcriptionModel: textValue(config.transcriptionModel, 200).trim(), analysisModel: textValue(config.analysisModel, 200).trim(), timeoutSeconds };
     return true;
   });
+  handle('rewrite:remove', async (id, rewriteId) => {
+    const saved = await library.removeRewrite(id, rewriteId);
+    invalidate(id);
+    return saved;
+  });
   handle('rewrite:modes', () => REWRITE_MODES.map(({ id, name }) => ({ id, name })));
+  handle('speakers:relabel', async (id, numSpeakers) => {
+    id = idValue(id);
+    validateSpeakerCount(numSpeakers);
+    if (cloudRequest) throw new Error('已有请求正在处理中');
+    const controller = new AbortController();
+    cloudRequest = controller;
+    pendingResult = null;
+    const revision = revisions.get(id) || 0;
+    const generation = resultGeneration;
+    try {
+      const item = await library.get(id);
+      const patch = await runSpeakerRelabel(await library.audioPath(id), item.segments, { numSpeakers, signal: controller.signal });
+      controller.signal.throwIfAborted();
+      const token = randomUUID();
+      pendingResult = { token, id, revision, generation, sourceTranscript: item.transcript,
+        sourceSpeakerState: JSON.stringify([item.segments, item.speakers]), patch, speakerRelabel: true };
+      return token;
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error('请求已取消');
+      throw error;
+    } finally { cloudRequest = null; }
+  });
   handle('cloud:run', async (id, kind, options = {}) => {
     id = idValue(id);
     if (!['transcribe','transcribeCloud', 'analyze', 'rewrite'].includes(kind)) throw new Error('Invalid cloud action');
     if (cloudRequest) throw new Error('已有请求正在处理中');
     const config = kind === 'transcribeCloud' ? getASRConfig('cloud') : kind==='transcribe'?getASRConfig():getAnalysisConfig();
+    const diarize = kind === 'transcribe' && config.provider === 'qwen-asr' && preferences.qwenSpeakerDiarization === true;
     if(kind==='transcribeCloud')kind='transcribe';
     if (!config.model) throw new Error('请填写对应的模型名称');
     if (kind === 'rewrite' && (!options || typeof options !== 'object' || !REWRITE_MODES.some(mode => mode.id === options.mode) || typeof options.extra !== 'string' || options.extra.length > 16384)) throw new Error('Invalid rewrite options');
     const controller = new AbortController();
     cloudRequest = controller;
     pendingResult = null;
-    const timer = kind === 'rewrite' ? undefined : setTimeout(() => controller.abort(new Error('请求超时')), (config.timeoutSeconds + (config.fallback?.timeoutSeconds || 0)) * 1000);
+    const timer = kind === 'rewrite' || diarize ? undefined : setTimeout(() => controller.abort(new Error('请求超时')), (config.timeoutSeconds + (config.fallback?.timeoutSeconds || 0)) * 1000);
     const revision = revisions.get(id) || 0;
     try {
       const item = await library.get(id);
+      if (diarize && (item.transcript?.trim() || item.segments?.length || item.speakers?.length)) {
+        const confirmation = await dialog.showMessageBox(window, { type: 'question', buttons: ['取消', '重新转写'], defaultId: 0, cancelId: 0, message: '重新区分说话人并转写？', detail: '这会替换已有文字稿、分段和说话人姓名。' });
+        if (confirmation.response !== 1) throw new Error('已取消重新转写');
+      }
+      controller.signal.throwIfAborted();
       let patch;
       let material;
       if (kind === 'transcribe') {
-        const result = await transcribeWithModel(await library.audioPath(id), config, { signal: controller.signal, detailed: true });
+        const result = diarize
+          ? await runQwenDiarization(await library.audioPath(id), config, { signal: controller.signal })
+          : await transcribeWithModel(await library.audioPath(id), config, { signal: controller.signal, detailed: true });
         clearTimeout(timer);
         const corrected = preferences.transcriptAssist && preferences.transcriptAssist !== 'off'
           ? await assistASR(result, transcriptAssistOptions(controller.signal))
           : { ...result, transcript: correctTranscript(result.transcript, preferences.corrections), segments: result.segments.map(segment => ({ ...segment, text: correctTranscript(segment.text, preferences.corrections) })) };
-        patch = { transcript: corrected.transcript, segments: corrected.segments, transcribedBy: result.modelUsed || config.model };
+        patch = { transcript: corrected.transcript, segments: corrected.segments, transcribedBy: result.modelUsed || config.model, ...(diarize ? { speakers: result.speakers } : {}) };
       } else if (kind === 'rewrite') {
         material = buildRewriteMaterial({ ...item, title: item.title || '未命名' });
         const { mode, extra } = options;
@@ -469,7 +509,7 @@ async function registerIPC() {
       }
       if (controller.signal.aborted) throw new Error('请求已取消或超时');
       const token = randomUUID();
-      pendingResult = { token, id, revision, sourceTranscript: item.transcript, material, patch, generation: resultGeneration };
+      pendingResult = { token, id, revision, sourceTranscript: item.transcript, ...(diarize ? { sourceSpeakerState: JSON.stringify([item.segments, item.speakers]) } : {}), material, patch, ...(kind === 'analyze' ? { polish: { source: item, config, mode: preferences.transcriptAssist, vocabulary: preferences.corrections } } : {}), generation: resultGeneration };
       return token;
     } catch (error) {
       if (controller.signal.aborted) throw new Error('请求已取消或超时');
@@ -492,8 +532,22 @@ async function registerIPC() {
         return current;
       });
     }
+    if (result.speakerRelabel) {
+      const beforeCommit = () => {
+        if (result.generation !== resultGeneration || (revisions.get(result.id) || 0) !== result.revision) throw new Error('资料已修改或请求已取消，结果已丢弃');
+      };
+      const saved = await library.update(result.id, result.patch, { checkSource: true, sourceTranscript: result.sourceTranscript, sourceSpeakerState: result.sourceSpeakerState, beforeCommit });
+      invalidate(result.id);
+      return saved;
+    }
     invalidate(result.id);
-    return library.update(result.id, result.patch, { checkSource: true, sourceTranscript: result.sourceTranscript, preserveAnalysis: Boolean(result.patch.todos) });
+    const saved = await library.update(result.id, result.patch, { checkSource: true, sourceTranscript: result.sourceTranscript, sourceSpeakerState: result.sourceSpeakerState, preserveAnalysis: Boolean(result.patch.todos) });
+    if (result.polish) {
+      try {
+        return await polishAfterSummary(library, saved, { ...result.polish, chat: chatJSON, timeoutMs: 8000 });
+      } catch { return saved; }
+    }
+    return saved;
   });
   handle('cloud:cancel', () => { resultGeneration++; cloudRequest?.abort(); pendingResult = null; return true; });
 
@@ -600,6 +654,7 @@ async function registerIPC() {
     try { await library.audioPath(item.id); audioAvailable = true; } catch {}
     return { ...item, audioAvailable };
   });
+  registerTranscriptCorrections({ handle, library, savePreferences, invalidate });
   handle('library:update', async (id, patch) => {
     if (!patch || typeof patch !== 'object' || Object.keys(patch).some(key => !['title', 'transcript', 'segments', 'speakers', 'marks', 'notes', 'scene', 'sceneLocked'].includes(key))) throw new Error('Invalid update');
     id = idValue(id);

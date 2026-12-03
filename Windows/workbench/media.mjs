@@ -54,7 +54,7 @@ function subtitleText(raw) {
     )
     .join("\n");
 }
-async function wavDuration(file) {
+export async function wavDuration(file) {
   const handle = await fs.open(file, "r");
   try {
     const buf = Buffer.alloc(65536);

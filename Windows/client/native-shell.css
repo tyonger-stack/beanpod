@@ -84,4 +84,5 @@ html[data-host=win32] .splitview-glyph::before{left:4px;border-left-width:1.25px
 html[data-host=win32] #sidebar-knowledge-search .app-symbol{width:15px;height:15px}
 html[data-host=win32] :is(#sidebar-collapse,.sidebar-reopen,#sidebar-knowledge-search):hover{background:var(--line);color:var(--ink)}
 html[data-host=win32] .sidebar-hidden .utility-bar{padding-left:20px}
+html[data-host=win32] .native-list-route .utility-bar{height:max(16px,calc(var(--chrome-height) - var(--caption-height)));min-height:16px}
 html[data-host=win32] #recording-stage{top:var(--caption-height)}

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {convertAudio} from '../workbench/media.mjs';
 const cache=new Map();
-export async function pcmPeaks(file,bins=256) {
+export async function pcmPeaks(file,bins=160) {
   const handle=await open(file,'r');
   try {
     const info=await handle.stat();const header=Buffer.alloc(12);await handle.read(header,0,12,0);

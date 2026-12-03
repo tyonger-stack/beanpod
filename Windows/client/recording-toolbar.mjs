@@ -74,6 +74,52 @@ export function installRecordingToolbar(ui, scenes) {
   $('transcribe').textContent = '重新转写';
   const cloud = $('cloud-retranscribe');
   if (cloud) { cloud.textContent = '交给云端重转'; more.body.append(cloud); }
+  const relabel = button('record-relabel-speakers', '重新区分说话人…', () => {
+    if (state.dirty || state.saving) throw new Error('请先保存更改。');
+    const id = state.selected.id;
+    const revision = state.editRevision;
+    const dialog = element('dialog');
+    dialog.id = 'speaker-relabel-dialog';
+    dialog.setAttribute('aria-labelledby', 'speaker-relabel-title');
+    dialog.setAttribute('aria-describedby', 'speaker-relabel-description');
+    const title = element('h2', '重新区分说话人'); title.id = 'speaker-relabel-title';
+    const description = element('p', '将使用本机音频重新分组，替换已有说话人标记和姓名。文字、时间戳、翻译和笔记保持不变。');
+    description.id = 'speaker-relabel-description';
+    const form = element('form');
+    const modeLabel = element('label', '说话人数 ');
+    const mode = element('select'); mode.id = 'speaker-relabel-mode';
+    for (const [value, label] of [['auto', 'Auto（自动）'], ['fixed', '指定人数']]) {
+      const option = element('option', label); option.value = value; mode.append(option);
+    }
+    modeLabel.append(mode);
+    const countLabel = element('label', '人数 ');
+    const count = element('input'); count.id = 'speaker-relabel-count'; count.type = 'number';
+    count.min = '1'; count.max = '2147483647'; count.step = '1'; count.required = true; count.value = '3';
+    countLabel.append(count); countLabel.hidden = true; count.disabled = true;
+    const error = element('p'); error.id = 'speaker-relabel-error'; error.setAttribute('role', 'alert');
+    const controls = element('footer');
+    const cancel = element('button', '取消'); cancel.type = 'button'; cancel.id = 'speaker-relabel-cancel'; cancel.onclick = () => dialog.close();
+    const confirm = element('button', '重新区分'); confirm.type = 'submit'; confirm.id = 'speaker-relabel-confirm';
+    controls.append(cancel, confirm);
+    mode.onchange = () => { countLabel.hidden = count.disabled = mode.value !== 'fixed'; error.textContent = ''; if (!count.disabled) count.focus(); };
+    form.onsubmit = event => {
+      event.preventDefault();
+      const numSpeakers = mode.value === 'fixed' ? Number(count.value) : null;
+      if (numSpeakers != null && (!Number.isInteger(numSpeakers) || numSpeakers < 1 || numSpeakers > 2147483647)) {
+        error.textContent = '说话人数应为 1 至 2147483647 的整数'; count.focus(); return;
+      }
+      if (state.selected?.id !== id || state.editRevision !== revision || state.dirty || state.saving || state.cloudBusy) {
+        error.textContent = '录音已切换、正在处理或存在未保存的更改，请关闭后重试。'; return;
+      }
+      dialog.close();
+      void ui.action(() => ui.runSpeakerRelabel(numSpeakers));
+    };
+    form.append(modeLabel, element('p'), countLabel, error, controls);
+    dialog.append(title, description, form); document.body.append(dialog);
+    dialog.onclose = () => { dialog.remove(); relabel.focus(); };
+    dialog.showModal(); mode.focus();
+  });
+  more.body.append(relabel);
   more.body.append($('cloud-cancel'));
   const source = button('record-open-source', '打开原链接', () => window.workbench.invoke('source', state.selected.id, 'source'));
   const copySource = button('record-copy-source', '拷贝原链接', async () => {
@@ -141,6 +187,9 @@ export function installRecordingToolbar(ui, scenes) {
     for (const [format] of formats) $('record-export-' + format).hidden = !item?.audioAvailable;
     source.hidden = copySource.hidden = !item?.source;
     reveal.hidden = !item?.audioAvailable;
+    relabel.hidden = !item?.audioAvailable || !Array.isArray(item.segments) || !item.segments.length || !item.segments.every((segment, index) =>
+      segment && Number.isFinite(segment.start) && segment.start >= 0 && typeof segment.text === 'string' && (index === 0 || segment.start >= item.segments[index - 1].start));
+    relabel.disabled = busy || state.dirty;
     deleteDevice.hidden = !deviceFileIdentity(item);
     deleteDevice.disabled = !device.connected || device.busy;
     if (cloud) cloud.disabled = busy || !item?.audioAvailable || !cloudConfigured;

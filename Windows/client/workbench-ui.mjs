@@ -87,15 +87,8 @@ const scenes = {
 };
 const time = (s) =>
   Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
-function seek(seconds) {
-  if (!Number.isFinite(seconds)) return;
-  const player = $("player");
-  const go = () => {
-    player.currentTime = seconds;
-    player.play().catch((e) => ui.status(e.message));
-  };
-  if (player.readyState >= 1) go();
-  else player.addEventListener("loadedmetadata", go, { once: true });
+function seek(seconds, options) {
+  if (Number.isFinite(seconds)) return ui.playback.playAt(seconds, options);
 }
 const knowledge = el("section");
 knowledge.id = "knowledge-page";
@@ -253,10 +246,12 @@ const routeObserver=new MutationObserver(()=>{
 for(const view of otherPages)routeObserver.observe(view,{attributes:true,attributeFilter:["hidden"]});
 document.addEventListener("beanpod-selection", closeKnowledge);
 
-async function reading(kind) {
-  if (ui.state.dirty || ui.state.saving) throw new Error("请先保存文字稿。");
+const activeReading = new Set();
+async function reading(kind, inline = false) {
   const id = ui.state.selected?.id;
-  if (id == null) return;
+  if (id == null || !await ui.saveRecordingEdits() || ui.state.selected?.id !== id) return;
+  const request = `${id}:${kind}`;
+  if (activeReading.has(request)) { ui.status("正在处理…"); return; }
   const defaults=await api.getAutomation();
   if(id!==ui.state.selected?.id)return;
   const { d, body, status } = sheet(
@@ -286,13 +281,15 @@ async function reading(kind) {
   custom.value = defaults.translationPrompt || "";
   custom.hidden = true;
   styles.onchange = () => (custom.hidden = styles.value !== "custom");
-  styles.value=ui.state.selected.translation?.style || defaults.translationStyle || "general";styles.onchange();
+  const style = ui.state.selected.translation?.style || defaults.translationStyle;
+  styles.value = [...styles.options].find(option => option.value === style || option.text === style)?.value || "general";
+  styles.onchange();
   function lineButton(row, t) {
     if (Number.isFinite(t))
       row.append(
         button("回听 " + time(t), () => {
           d.close();
-          seek(t);
+          seek(t, { once: kind === "study" });
         }),
       );
   }
@@ -303,6 +300,7 @@ async function reading(kind) {
       const raw = record.segments?.length
         ? record.segments.map((s) => s.clean || s.text)
         : [record.transcript];
+      if (record.translation.lines.length !== raw.length) return;
       output.append(el("h3", record.translation.language));
       record.translation.lines.forEach((v, i) => {
         const row = el("article");
@@ -374,24 +372,36 @@ async function reading(kind) {
     field(controls, "词汇等级", level);
     level.onchange = async () => render(await api.get(id));
   }
-  controls.append(
-    button(kind === "translation" ? "生成译文" : "生成学习笔记", async () => {
-      status.textContent = "正在处理…";
+  const generate = button(kind === "translation" ? "生成译文" : "生成学习笔记", async () => {
+    if (activeReading.has(request)) return;
+    const revision = ui.state.editRevision;
+    activeReading.add(request);
+    generate.disabled = true;
+    status.textContent = "正在处理…";
+    try {
       const item = await invoke("read", id, kind, {
         language: lang.value,
         style: styles.value,
         custom: custom.value,
       });
+      if (ui.state.selected?.id === id && ui.state.editRevision === revision) ui.applySelectedUpdate(item);
       if (d.isConnected) {
-        render(item);
-        status.textContent = "已保存。";
+        if (inline) d.close();
+        else { render(item); status.textContent = "已保存。"; }
       }
-      await ui.refresh(ui.state.selected?.id === id ? id : undefined);
-    }),
-  );
+      await ui.refresh();
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      activeReading.delete(request);
+      generate.disabled = false;
+    }
+  });
+  controls.append(generate);
   body.append(controls, output);
   render(ui.state.selected);
 }
+ui.openRecordingTranslation = () => reading("translation", true);
 const detail = document.querySelector("#detail-more");
 detail.append(
   button("翻译", () => reading("translation"), "translate-record"),
