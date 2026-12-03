@@ -17784,12 +17784,12 @@
         }
       }
     },
-    "Voxt 转写音频优化": {
+    "转写音频优化": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Voxt audio optimization for transcription"
+            "value": "Audio optimization for transcription"
           }
         }
       }

@@ -496,9 +496,9 @@ private struct DictationPane: View {
                 }
             }
 
-            SettingsGroup(String(localized: "Voxt 转写音频优化"), footer: String(localized: "仅处理送给识别器的音频，保留录音和时间轴。适用于语音输入、实时字幕及所有录音转写。默认关闭；开启后会叠加在系统麦克风处理之后，若已使用系统自动增益，建议将麦克风处理改为降噪与回声消除。实时会话下次开始生效；超过 5 分钟的录音使用连续流式增益以限制内存占用。")) {
+            SettingsGroup(String(localized: "转写音频优化"), footer: String(localized: "仅处理送给识别器的音频，保留录音和时间轴。适用于语音输入、实时字幕及所有录音转写。默认关闭；开启后会叠加在系统麦克风处理之后，若已使用系统自动增益，建议将麦克风处理改为降噪与回声消除。实时会话下次开始生效；超过 5 分钟的录音使用连续流式增益以限制内存占用。")) {
                 SettingRow(icon: "waveform.path", title: String(localized: "80 Hz 高通、语音增益与限幅")) {
-                    Toggle("Voxt 转写音频优化", isOn: $settings.voxtAudioProcessing)
+                    Toggle("转写音频优化", isOn: $settings.voxtAudioProcessing)
                         .labelsHidden().toggleStyle(.switch)
                 }
             }
