@@ -42,12 +42,43 @@ export function noteDraftFallback(config) {
   observation = { tier: config.draftTier, fallback: true };
 }
 
+function serverKey(runtime, config) {
+  return JSON.stringify([runtime.executable, runtime.args, config.modelPath, config.projectorPath, config.draftPath]);
+}
+
+function keepServer(instance) {
+  clearTimeout(instance.idle);
+  instance.idle = setTimeout(() => { if (server === instance) stopAsrServer(); }, 90_000).unref?.();
+}
+
+export function warmDraftServer(config, { signal } = {}) {
+  if (!config?.draftPath || !config?.serverPath || !config?.modelPath || !config?.projectorPath) return Promise.resolve(false);
+  const job = queue.then(async () => {
+    signal?.throwIfAborted();
+    const serverConfig = { ...config, executable: config.serverPath };
+    await executeLlamaRuntime(serverConfig, async runtime => {
+      const key = serverKey(runtime, config);
+      if (server?.key !== key) {
+        stopAsrServer();
+        server = startServer(runtime, config, key);
+      }
+      const instance = server;
+      keepServer(instance);
+      await instance.ready;
+      return true;
+    }, { kind: 'server', signal });
+    return true;
+  });
+  queue = job.catch(() => {});
+  return job;
+}
+
 export function transcribeWithDraft(wavPath, config, { signal } = {}) {
   const job = queue.then(async () => {
     signal?.throwIfAborted();
     const serverConfig = { ...config, executable: config.serverPath };
     const result = await executeLlamaRuntime(serverConfig, async runtime => {
-      const key = JSON.stringify([runtime.executable, runtime.args, config.modelPath, config.projectorPath, config.draftPath]);
+      const key = serverKey(runtime, config);
       if (server?.key !== key) {
         stopAsrServer();
         server = startServer(runtime, config, key);
@@ -87,7 +118,7 @@ export function transcribeWithDraft(wavPath, config, { signal } = {}) {
         throw error;
       } finally {
         request.removeEventListener('abort', stop);
-        if (server === instance) instance.idle = setTimeout(stop, 90_000).unref();
+        if (server === instance) keepServer(instance);
       }
     }, { kind: 'server', signal });
     return result.value;

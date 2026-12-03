@@ -32,7 +32,7 @@ import { listSystemRecognizers, runSystemSpeech } from '../local/system-speech.m
 import { selectModel, executeWithFallback } from '../cloud/router.mjs';
 import { downloadModel, platformModels } from '../local/download.mjs';
 import { prepareModelConfig } from '../local/asr-install.mjs';
-import { stopAsrServer } from '../local/asr-server.mjs';
+import { stopAsrServer, warmDraftServer } from '../local/asr-server.mjs';
 import { calibrateAsrTier, recordAsrCalibration } from '../local/asr-calibration.mjs';
 const downloadableModels = platformModels();
 import { runLlama, runFunASR, stopLocalCLIs } from '../local/cli.mjs';
@@ -48,6 +48,15 @@ if (process.env.BEANPOD_USER_DATA_DIR) {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const windowBrand = process.platform === 'win32' ? { icon: path.join(here, 'assets', 'Beanpod.ico') } : {};
 if (process.platform === 'win32') app.setAppUserModelId('com.beanpod.windows');
+// 关掉窗口只是藏起来。不再加锁的话，每次从开始菜单打开都会再驻留一个托盘图标。
+const primaryInstance = app.requestSingleInstanceLock();
+if (!primaryInstance) app.exit(0);
+app.on('second-instance', () => {
+  if (!window || window.isDestroyed()) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+});
 const pageURL = 'beanpod://app/index.html';
 const settingsURL = 'beanpod://app/settings.html';
 const sourceLabels = {auto:'麦克风',microphone:'麦克风',system:'电脑里的声音',both:'麦克风 + 电脑声音',device:'密盒'};
@@ -389,6 +398,14 @@ async function registerIPC() {
   });
   handle('cloud:cancelLiveAssist', sessionId => {
     if (liveAssistRequest?.sessionId === sessionId) liveAssistRequest.controller.abort();
+  });
+  handle('cloud:warmTranscribe', async () => {
+    try {
+      const config = getASRConfig();
+      if (config.provider !== 'qwen-asr' || !config.draftPath || !config.serverPath || config.draftEnabled === false) return false;
+      await warmDraftServer(config);
+      return true;
+    } catch { return false; }
   });
   handle('cloud:liveTranscribe', async (bytes, preview = false) => {
     if (!(bytes instanceof Uint8Array) || bytes.byteLength < 44 || bytes.byteLength > 8 * 1024 * 1024 || Buffer.from(bytes.subarray(0, 4)).toString() !== 'RIFF' || Buffer.from(bytes.subarray(8, 12)).toString() !== 'WAVE') throw new Error('Invalid WAV audio');

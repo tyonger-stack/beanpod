@@ -36,7 +36,8 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
         onError: () => { session.note = prefs.language === 'en' ? 'Correction unavailable. Source captions remain visible.' : '纠错暂不可用，原文字幕仍会保留。'; render(); } });
       session.segments = session.assistance.segments;
     }
-    if (session.liveEnabled) session.note = '正在实时转写…';
+    if (session.liveEnabled) { session.note = '正在准备字幕…'; warmLive(); pumpLive(session); }
+    else session.captionQueue = [];
   }
   function appendTranscript(session, result, start) {
     if (!active(session.phase)) return;
@@ -46,6 +47,50 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
     else if (result.text) append({ start, text: result.text });
     if (result.speakers) session.speakers = result.speakers;
     render();
+  }
+  function captionText(result) {
+    if (result?.text) return result.text;
+    return result?.segments?.map(segment => segment.text).filter(Boolean).join('') || '';
+  }
+  function visibleSegments(session) {
+    if (!session) return [];
+    const base = session.segments || [];
+    return session.provisional ? [...base, session.provisional] : base;
+  }
+  function enqueueLive(session, bytes, start, committed = true) {
+    if (session.liveEnabled === false || !api.liveTranscribe) return;
+    session.captionEpoch = (session.captionEpoch || 0) + 1;
+    const job = { bytes, start, committed: committed !== false, epoch: session.captionEpoch };
+    const queue = session.captionQueue ||= [];
+    if (!job.committed && queue.length && !queue[queue.length - 1].committed) queue[queue.length - 1] = job;
+    else queue.push(job);
+    pumpLive(session);
+  }
+  function pumpLive(session) {
+    if (session.captionBusy || !session.captionQueue?.length || !active(session.phase)) return;
+    const job = session.captionQueue.shift();
+    session.captionBusy = true;
+    session.note = '正在实时转写…';
+    void api.liveTranscribe(job.bytes).then(result => {
+      if (!active(session.phase)) return;
+      if (!job.committed && job.epoch !== session.captionEpoch) return;
+      if (job.committed) {
+        session.provisional = null;
+        appendTranscript(session, result, job.start);
+      } else {
+        const text = captionText(result);
+        session.provisional = text ? { start: job.start, text } : null;
+        render();
+      }
+    }).catch(error => {
+      if (active(session.phase)) status('实时转写失败：' + error.message);
+    }).finally(() => {
+      session.captionBusy = false;
+      pumpLive(session);
+    });
+  }
+  function warmLive() {
+    void api.warmTranscribe?.().catch(() => {});
   }
   function render() {
     const session = current();
@@ -65,7 +110,7 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
     stage.update({
       phase: active(phase) || phase === 'saving' ? phase : 'idle', sourceKind: mode, canPause: mode !== 'xiaomi', sourceName: local?.sourceName || names[mode],
       elapsed: seconds, levels: local?.levels || remote.levels || [], levelTotal: local?.levelTotal || remote.levelTotal || 0, marks: local?.marks || remote.marks || [],
-      segments: local?.segments || remote.segments || [], speakers: local?.speakers || remote.speakers || {}, canMark: true, note: mode === 'xiaomi' ? (phase === 'paused' ? '已暂停。按住语音键继续，在录音舞台按确认键（回车）结束并保存。' : local?.note || '正在等待遥控器传送声音…') : mode === 'device' ? remote.note || '没开实时转写，这里不出字，声音也画不出来。录音照常在录。' : local?.note || '录完后，可以在录音详情中转写并整理成纪要。'
+      segments: visibleSegments(session), speakers: local?.speakers || remote.speakers || {}, canMark: true, note: mode === 'xiaomi' ? (phase === 'paused' ? '已暂停。按住语音键继续，在录音舞台按确认键（回车）结束并保存。' : local?.note || '正在等待遥控器传送声音…') : mode === 'device' ? remote.note || '没开实时转写，这里不出字，声音也画不出来。录音照常在录。' : local?.note || '录完后，可以在录音详情中转写并整理成纪要。'
     });
     document.dispatchEvent(new CustomEvent('beanpod-recording-state', { detail: {
       phase, elapsed: seconds, source: mode || source.value, sourceName: local?.sourceName || names[mode] || source.selectedOptions[0]?.textContent || '',
@@ -147,16 +192,11 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
       }
       await audio.open(display);
       if (session !== local || audio.closed) return;
-      const recorder = new PCMRecorder(audio, { onClip(bytes, start) {
-        if (!session.liveEnabled || session.liveBusy || !api.liveTranscribe) return;
-        session.liveBusy = true;
-        void api.liveTranscribe(bytes).then(result => {
-          if (local === session) appendTranscript(session, result, start);
-        }).catch(error => status('实时转写失败：' + error.message)).finally(() => { session.liveBusy = false; });
+      const recorder = new PCMRecorder(audio, { onClip(bytes, start, committed) {
+        if (local === session) enqueueLive(session, bytes, start, committed);
       } });
       recorder.onlimit = () => { status('已达到单次录音容量限制，正在保存。'); finish(); };
       configureLive(session, await api.capturePreferences?.());
-      if (session.liveEnabled) session.note = '正在实时转写…';
       if (local !== session || audio.closed) return;
       session.recorder = recorder;
       const chunks = [];
@@ -206,10 +246,8 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
     keep.dismiss();
     const session = { mode: 'xiaomi', sourceName: name, stopRemote, phase: 'recording', marks: [], segments: [], levels: [], levelTotal: 0, clock: newClock(), latestLevel: 0 };
     session.audio = { context: { sampleRate: 16000 }, level: () => session.latestLevel, close: async () => {} };
-    session.recorder = new PCMRecorder(session.audio, { onClip(bytes, start) {
-      if (!session.liveEnabled || session.liveBusy || !api.liveTranscribe) return;
-      session.liveBusy = true;
-      void api.liveTranscribe(bytes).then(result => { if (local === session) appendTranscript(session, result, start); }).catch(error => status(error.message)).finally(() => { session.liveBusy = false; });
+    session.recorder = new PCMRecorder(session.audio, { onClip(bytes, start, committed) {
+      if (local === session) enqueueLive(session, bytes, start, committed);
     } });
     session.recorder.state = 'recording';
     session.recorder.onlimit = () => { status('已达到单次录音容量限制，正在保存。'); finish(); };
@@ -226,8 +264,8 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
   }
   const stopLiveEvents = api.onDeviceEvent?.(message => {
     if (message.type === 'live-error') { remote.note = '实时转写暂不可用：' + message.message; render(); return; }
-    if (message.type !== 'live-audio' || !active(remote.phase) || local || remote.liveBusy) return;
-    const session = remote; session.liveBusy = true; session.note = '正在实时转写…';
+    if (message.type !== 'live-audio' || !active(remote.phase) || local) return;
+    const session = remote;
     void (async () => {
       session.decoder ||= new AudioContext({ sampleRate: 16000 });
       const decoded = await session.decoder.decodeAudioData(message.bytes.buffer.slice(message.bytes.byteOffset, message.bytes.byteOffset + message.bytes.byteLength));
@@ -239,9 +277,11 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
         session.levels.push(Math.min(1, Math.sqrt(power) * 4)); session.levelTotal++;
       }
       session.levels = session.levels.slice(-512); render();
-      const result = await api.liveTranscribe(encodeWav([pcm], decoded.sampleRate));
-      if (remote === session) appendTranscript(session, result, message.start);
-    })().catch(error => { if (remote === session) { session.note = '实时转写失败：' + error.message; render(); } }).finally(() => { session.liveBusy = false; });
+      const queue = session.captionQueue ||= [];
+      session.captionEpoch = (session.captionEpoch || 0) + 1;
+      queue.push({ bytes: encodeWav([pcm], decoded.sampleRate), start: message.start, committed: true, epoch: session.captionEpoch });
+      pumpLive(session);
+    })().catch(error => { if (remote === session) { session.note = '实时转写失败：' + error.message; render(); } });
   });
   record.onclick = activate;
   source.onchange = () => { $('capture-notice').hidden = !['system', 'both'].includes(source.value); render(); };
@@ -278,6 +318,7 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
         remote.connected = connected;
         remote.phase = phase; setClock(remote.clock, phase === 'recording');
         const session = remote;
+        void api.warmTranscribe?.().catch(() => {});
         void api.capturePreferences?.().then(prefs => { if (remote === session) { configureLive(session, prefs); render(); } }).catch(fail);
         startTicks();
       }

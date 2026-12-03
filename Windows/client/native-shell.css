@@ -70,8 +70,11 @@ main>#overview[hidden]{display:none!important}
 #native-device-page :is(.xiaomi-controls,.native-feishu,.device-recording) h3{font-size:15px;margin:0 0 6px}#native-device-page .native-device-diagnostics{align-self:center;color:var(--muted);background:transparent}
 @media(prefers-color-scheme:light){:root{--warm50:#f9f7f5;--shell-sidebar:#eeece9}}
 
-html[data-host=win32]{--caption-height:max(36px,env(titlebar-area-height,36px))}
-html[data-host=win32] body{padding-top:var(--caption-height)}
+html[data-host=win32]{--caption-height:max(36px,env(titlebar-area-height,36px));height:100%;overflow:hidden}
+html[data-host=win32] body{height:100%;max-height:100%;padding-top:var(--caption-height);overflow:hidden}
+html[data-host=win32] main{min-height:0;overflow:hidden}
+html[data-host=win32] :is(#overview,.workspace,#list,.editor-content,#trash-panel,#native-device-page,#stage-transcript,.sidebar-scroll,.organize-sidebar nav){scrollbar-width:none}
+html[data-host=win32] *::-webkit-scrollbar{width:0;height:0}
 html[data-host=win32] .shell-titlebar{display:none}
 .windows-titlebar{position:fixed;inset:0 0 auto;height:var(--caption-height);background:var(--warm50);z-index:1001}
 .windows-titlebar-actions{height:100%;width:220px;padding-left:12px;display:flex;align-items:center;gap:4px;border-right:1px solid var(--line);background:var(--shell-sidebar)}

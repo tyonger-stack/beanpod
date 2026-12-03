@@ -1,7 +1,7 @@
 import path from 'node:path';
 import os from 'node:os';
 import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
-import { normalizeAudio } from './audio.mjs';
+import { normalizeAudio, pcm16kMonoWav } from './audio.mjs';
 import { runAcceleratedCLI } from './cli.mjs';
 import { noteDraftFallback, transcribeWithDraft } from './asr-server.mjs';
 import { findTool, runTool } from '../workbench/tools.mjs';
@@ -22,14 +22,21 @@ export async function runMultimodal(file, config, { signal } = {}) {
   for (const model of [config.modelPath, config.projectorPath]) if (!path.isAbsolute(model || '') || !(await stat(model)).isFile()) throw new Error('请选择模型和匹配的 mmproj 文件');
   const dir = await mkdtemp(path.join(os.tmpdir(), 'beanpod-multimodal-'));
   try {
-    const audio = await normalizeAudio(file, dir, { signal });
-    await runTool(await findTool('ffmpeg'), ['-hide_banner', '-loglevel', 'error', '-nostdin', '-i', audio, '-f', 'segment', '-segment_time', '25', '-c:a', 'pcm_s16le', path.join(dir, 'clip-%06d.wav')], { signal, timeout: 300000 });
+    const ready = await pcm16kMonoWav(file);
+    const audio = ready ? file : await normalizeAudio(file, dir, { signal });
+    const clipInfo = ready || await pcm16kMonoWav(audio);
+    let clips;
+    if (clipInfo && clipInfo.duration <= 25) clips = [audio];
+    else {
+      await runTool(await findTool('ffmpeg'), ['-hide_banner', '-loglevel', 'error', '-nostdin', '-i', audio, '-f', 'segment', '-segment_time', '25', '-c:a', 'pcm_s16le', path.join(dir, 'clip-%06d.wav')], { signal, timeout: 300000 });
+      clips = (await readdir(dir)).filter(name => /^clip-\d+\.wav$/.test(name)).sort().map(name => path.join(dir, name));
+    }
     const parts = [];
     let useDraft = config.provider === 'qwen-asr' && config.draftPath && config.serverPath && config.draftEnabled !== false;
-    for (const name of (await readdir(dir)).filter(name => /^clip-\d+\.wav$/.test(name)).sort()) {
+    for (const clip of clips) {
       if (useDraft) {
         try {
-          const output = await transcribeWithDraft(path.join(dir, name), config, { signal });
+          const output = await transcribeWithDraft(clip, config, { signal });
           // Newer Qwen3-ASR chat templates return the decoded text separately from the language prefix.
           parts.push(output.includes('<asr_text>') ? cleanMultimodalOutput(output, config.provider) : output.trim());
           continue;
@@ -39,7 +46,7 @@ export async function runMultimodal(file, config, { signal } = {}) {
           noteDraftFallback(config);
         }
       }
-      const args = ['-m', config.modelPath, '--mmproj', config.projectorPath, '--audio', path.join(dir, name), '-p', config.provider === 'qwen-asr' ? ' ' : 'Transcribe the audio verbatim in its original language. Use Simplified Chinese for Chinese speech. Output only the transcription.', '-n', '2048', '-c', '8192'];
+      const args = ['-m', config.modelPath, '--mmproj', config.projectorPath, '--audio', clip, '-p', config.provider === 'qwen-asr' ? ' ' : 'Transcribe the audio verbatim in its original language. Use Simplified Chinese for Chinese speech. Output only the transcription.', '-n', '2048', '-c', '8192'];
       if (config.provider === 'gemma-asr') args.push('--jinja');
       const output = await runAcceleratedCLI(config, args, { signal, timeoutSeconds: config.timeoutSeconds || 300, kind: 'asr' });
       parts.push(cleanMultimodalOutput(output, config.provider));

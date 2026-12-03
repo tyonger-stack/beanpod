@@ -28,6 +28,10 @@ try {
   await page.screenshot({ path: path.join(out, 'live-transcript.png') });
   await page.click('#stage-finish'); await page.locator('#keep-card').waitFor({ state: 'visible' }); await page.click('#keep-recording');
   const requests = await app.evaluate(() => liveFixture.requests);
-  assert.ok(requests.length >= 1 && requests.length <= 2); assert.ok(requests.every(value => value.channels === 1 && value.sampleRate === 16000 && value.bytes <= 270000));
-  await writeFile(path.join(out, 'result.json'), JSON.stringify({ invocation: 'node Windows/client/live-caption-smoke.mjs', passed: true, requests, scenarios: ['disabled captions send no audio to ASR', 'enabled captions submit complete bounded 16k mono WAV', 'ASR response reaches current caption and full transcript'], limitation: 'Real Electron PCM capture from Chromium synthetic microphone, simulated ASR IPC response. Provider accuracy and physical microphone are not tested.' }, null, 2));
+  const firstWindow = 16000 * 2 * 1.2 + 44;
+  const maxWindow = 16000 * 2 * 12 + 44;
+  assert.ok(requests.length >= 1);
+  assert.ok(requests[0].bytes <= firstWindow, 'first caption must be sent within about a second, not after an 8 second batch');
+  assert.ok(requests.every(value => value.channels === 1 && value.sampleRate === 16000 && value.bytes <= maxWindow));
+  await writeFile(path.join(out, 'result.json'), JSON.stringify({ invocation: 'node Windows/client/live-caption-smoke.mjs', passed: true, requests, scenarios: ['disabled captions send no audio to ASR', 'enabled captions send a short 16k mono WAV within the first second and revise it', 'ASR response reaches current caption and full transcript'], limitation: 'Real Electron PCM capture from Chromium synthetic microphone, simulated ASR IPC response. Provider accuracy and physical microphone are not tested.' }, null, 2));
 } finally { await app.evaluate(({ app }) => app.exit()); }

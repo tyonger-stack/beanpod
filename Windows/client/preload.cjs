@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('beanpod', Object.freeze({
   cancelLiveAssist: sessionId => ipcRenderer.invoke('cloud:cancelLiveAssist', sessionId),
   liveAssist: payload => ipcRenderer.invoke('cloud:liveAssist', payload),
   liveTranscribe: (bytes, preview = false) => ipcRenderer.invoke('cloud:liveTranscribe', bytes, preview),
+  warmTranscribe: () => ipcRenderer.invoke('cloud:warmTranscribe'),
   openSettings: pane => ipcRenderer.invoke('settings:open', pane),
   connectDevice: () => ipcRenderer.invoke('device:connect'),
   disconnectDevice: () => ipcRenderer.invoke('device:disconnect'),
