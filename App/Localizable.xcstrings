@@ -17544,12 +17544,12 @@
         }
       }
     },
-    "使用上面的纠错模型修订最近两句字幕，较早字幕固定。原始识别文字保留。远程模型仅接收字幕文字，语音识别独立运行；仅本机模式不发送到远程服务。": {
+    "用上面的模型一起修订最近几段字幕，把断开的同一句接起来。可展开查看各段的原文和时间点。远程纠错仅发送字幕文字。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Uses the correction model above to revise the latest two captions. Older captions are fixed and original ASR text is preserved. Remote models receive caption text only; ASR runs separately. Local-only mode never sends text to remote services."
+            "value": "The selected model reviews adjacent captions together and joins fragments of the same sentence. Expand a caption to see the original wording and timestamps. Remote correction uses caption text."
           }
         }
       }
@@ -17574,6 +17574,66 @@
         }
       }
     },
+    "断句已接续 · 原文已保留": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Captions joined locally · Original wording preserved"
+          }
+        }
+      }
+    },
+    "原文与时间点": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original wording and timestamps"
+          }
+        }
+      }
+    },
+    "原文已保留": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original wording preserved"
+          }
+        }
+      }
+    },
+    "已修订 · %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revised · %@"
+          }
+        }
+      }
+    },
+    "字幕已固定 · %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Caption confirmed · %@"
+          }
+        }
+      }
+    },
+    "字幕已固定 · 原文": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Caption confirmed · Original wording"
+          }
+        }
+      }
+    },
     "字幕草稿 · 原文已保留": {
       "localizations": {
         "en": {
@@ -17594,12 +17654,12 @@
         }
       }
     },
-    "纠错模型未就绪，保留原始字幕，录音继续。": {
+    "纠错模型未就绪，仅保守修复断句，原文已保留。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Correction model is unavailable. Original captions are preserved and recording continues."
+            "value": "The correction model is unavailable. Clear sentence breaks can still be repaired locally. Original captions are preserved."
           }
         }
       }

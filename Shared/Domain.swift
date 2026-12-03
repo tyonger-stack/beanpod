@@ -233,6 +233,13 @@ nonisolated func stripFillers(_ text: String) -> String {
     return s.trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
+nonisolated func displayedTranscript(_ text: String, clean: String? = nil, polished: Bool) -> String {
+    guard polished else { return text }
+    if let clean, !clean.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return clean }
+    let fallback = stripFillers(text)
+    return fallback.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).isEmpty ? text : fallback
+}
+
 /// 把录音内容改写成另一种东西：口播稿、文章、邮件……
 nonisolated struct Rewrite: Codable, Equatable, Identifiable {
     var id = UUID()

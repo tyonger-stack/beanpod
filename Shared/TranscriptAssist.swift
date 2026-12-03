@@ -35,16 +35,20 @@ nonisolated enum TranscriptCorrection {
         var accepted: [Int: String] = [:]
         for (original, correction) in zip(input, reply.lines) {
             let text = correction.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty, !text.contains("\n"), !text.contains("```"),
-                  text.count <= max(original.text.count + 12, Int(Double(original.text.count) * 1.3)),
-                  text.count >= max(1, Int(Double(original.text.count) * 0.65)),
-                  numbers(text) == numbers(original.text),
-                  stance(text) == stance(original.text),
-                  editDistance(text, original.text) <= max(3, original.text.count / 4),
-                  !["以下是", "纠正后", "修改后", "corrected text", "here is", "explanation:"].contains(where: { text.lowercased().contains($0) && !original.text.lowercased().contains($0) }) else { continue }
-            if text != original.text { accepted[original.index] = text }
+            if text != original.text, accepts(text, original: original.text) { accepted[original.index] = text }
         }
         return accepted
+    }
+
+    static func accepts(_ text: String, original: String) -> Bool {
+        guard !text.isEmpty, !text.contains(where: \.isNewline), !text.contains("```"),
+              text.count <= max(original.count + 12, Int(Double(original.count) * 1.3)),
+              text.count >= max(1, Int(Double(original.count) * 0.65)),
+              numbers(text) == numbers(original), stance(text) == stance(original),
+              editDistance(text, original) <= max(3, original.count / 4) else { return false }
+        let lowerText = text.lowercased(), lowerOriginal = original.lowercased()
+        return !["以下是", "纠正后", "修改后", "corrected text", "here is", "explanation:"]
+            .contains { lowerText.contains($0) && !lowerOriginal.contains($0) }
     }
 
     static func stance(_ text: String) -> [String] {

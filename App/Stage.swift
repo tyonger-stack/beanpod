@@ -112,12 +112,12 @@ struct RecordStage: View {
 
     @ViewBuilder private var caption: some View {
         Group {
-            if let last = store.liveProvisional ?? store.liveSegments.last {
+            if let last = captionRows(latestOnly: true).last {
                 VStack(spacing: 8) {
-                    Text(captionText(last))
+                    Text(last.text)
                         .font(.system(size: 26, weight: .medium)).lineLimit(2).multilineTextAlignment(.center)
-                        .id(last.id).transition(.opacity.combined(with: .offset(y: 8)))
-                    assistedCaption(last.id)
+                        .id(last.lastID).transition(.opacity.combined(with: .offset(y: 8)))
+                    assistedCaption(last)
                     if let status = assistStatus {
                         Text(status)
                             .font(.caption).foregroundStyle(Theme.paper.opacity(0.5))
@@ -148,22 +148,32 @@ struct RecordStage: View {
     /// 从头到尾的字幕：新的一句出现在最下面，自动跟着往下滚。
     private var transcript: some View {
         let size = store.settings.liveFontSize
+        let rows = captionRows()
         return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: size * 0.7) {
-                    ForEach(store.liveSegments + (store.liveProvisional.map { [$0] } ?? [])) { seg in
+                    ForEach(rows) { row in
                         HStack(alignment: .firstTextBaseline, spacing: 16) {
-                            Text(clock(seg.start)).font(.callout.monospacedDigit()).foregroundStyle(Theme.paper.opacity(0.35))
+                            Text(clock(row.id)).font(.callout.monospacedDigit()).foregroundStyle(Theme.paper.opacity(0.35))
                                 .frame(width: 48, alignment: .trailing)
                             VStack(alignment: .leading, spacing: 8) {
-                            Text(captionText(seg))
-                                .font(.system(size: size, weight: .medium)).lineSpacing(size * 0.35)
-                                .textSelection(.enabled)
-                                .foregroundStyle(seg.id == (store.liveProvisional ?? store.liveSegments.last)?.id ? Theme.paper : Theme.paper.opacity(0.6))
-                            assistedCaption(seg.id)
+                                Text(row.text)
+                                    .font(.system(size: size, weight: .medium)).lineSpacing(size * 0.35)
+                                    .textSelection(.enabled)
+                                    .foregroundStyle(row.id == rows.last?.id ? Theme.paper : Theme.paper.opacity(0.6))
+                                assistedCaption(row)
+                                if row.sources.count > 1 {
+                                    DisclosureGroup("原文与时间点") {
+                                        ForEach(row.sources) { source in
+                                            Text("\(clock(source.start))  \(source.text)")
+                                                .monospacedDigit().textSelection(.enabled)
+                                        }
+                                    }
+                                    .font(.caption).foregroundStyle(Theme.paper.opacity(0.65))
+                                }
                             }
                         }
-                        .id(seg.id)
+                        .id(row.id)
                         .transition(.opacity.combined(with: .offset(y: 8)))
                     }
                     Text(store.xiaomiRecording ? store.xiaomiLiveStatus : (paused ? String(localized: "已暂停") : (store.liveNote ?? String(localized: "在听…")))).font(.title3).foregroundStyle(Theme.paper.opacity(0.4))
@@ -175,6 +185,7 @@ struct RecordStage: View {
                 .animation(.easeOut(duration: 0.25), value: store.liveSegments.count)
             }
             .onChange(of: store.liveSegments.count) { withAnimation { proxy.scrollTo("tail", anchor: .bottom) } }
+            .onChange(of: rows.count) { withAnimation { proxy.scrollTo("tail", anchor: .bottom) } }
             .onChange(of: store.liveProvisional?.text) { withAnimation { proxy.scrollTo("tail", anchor: .bottom) } }
             .onAppear { proxy.scrollTo("tail", anchor: .bottom) }
         }
@@ -187,27 +198,31 @@ struct RecordStage: View {
         }
         if (store.settings.transcriptAssist == .local && !store.localLLMReady)
             || (store.settings.transcriptAssist == .analysis && !store.analysisAvailable) {
-            return String(localized: "纠错模型未就绪，保留原始字幕，录音继续。")
+            return String(localized: "纠错模型未就绪，仅保守修复断句，原文已保留。")
         }
         return nil
     }
 
-    private func captionText(_ segment: Segment) -> String {
-        if store.settings.liveTranscriptAssist,
-           let row = store.liveAssist.caption(id: segment.id) {
-            return row.correction ?? row.source
-        }
-        return store.settings.liveTidy ? stripFillers(segment.text) : segment.text
+    private func captionRows(latestOnly: Bool = false) -> [LiveTranscriptAssistState.DisplayRow] {
+        store.liveAssist.displayRows(store.liveSegments, provisional: store.liveProvisional,
+                                    revising: store.settings.liveTranscriptAssist && store.settings.transcriptAssist != .off,
+                                    tidy: store.settings.liveTidy, latestOnly: latestOnly)
     }
 
-    @ViewBuilder private func assistedCaption(_ id: TimeInterval) -> some View {
-        if store.settings.liveTranscriptAssist,
-           let row = store.liveAssist.caption(id: id) {
-            VStack(alignment: .leading, spacing: 4) {
-
-                Text(row.phase == .confirmed ? "字幕已固定" : (row.phase == .pending ? "等待纠错 · 原文已保留" : "字幕草稿 · 原文已保留"))
-                    .font(.caption).foregroundStyle(Theme.paper.opacity(0.5))
+    @ViewBuilder private func assistedCaption(_ row: LiveTranscriptAssistState.DisplayRow) -> some View {
+        if row.locallyRepaired {
+            let status = row.model.map { String(localized: "断句已接续 · 文字修订 · \($0)") }
+                ?? String(localized: "断句已接续 · 原文已保留")
+            Text(status).font(.caption).foregroundStyle(Theme.paper.opacity(0.5))
+        } else if let phase = row.phase {
+            let status: String = switch (phase, row.model) {
+            case (.pending, _): String(localized: "等待纠错 · 原文已保留")
+            case (.draft, let model?): String(localized: "已修订 · \(model)")
+            case (.confirmed, let model?): String(localized: "字幕已固定 · \(model)")
+            case (.draft, nil): String(localized: "原文已保留")
+            case (.confirmed, nil): String(localized: "字幕已固定 · 原文")
             }
+            Text(status).font(.caption).foregroundStyle(Theme.paper.opacity(0.5))
         }
     }
 
@@ -240,7 +255,7 @@ struct RecordStage: View {
                 RemoteButton { store.settings.liveFontSize = min(48, store.settings.liveFontSize + 2) } label: { Image(systemName: "textformat.size.larger") }
                     .buttonStyle(.glass).controlSize(.extraLarge).help("字大一点").accessibilityLabel("字大一点")
                 RemoteButton {
-                    copy((store.liveSegments + (store.liveProvisional.map { [$0] } ?? [])).map { captionText($0) }.joined(separator: "\n"))
+                    copy(captionRows().map(\.text).joined(separator: "\n"))
                     store.toast("doc.on.doc", String(localized: "已拷贝"))
                 } label: { Image(systemName: "doc.on.doc") }
                     .buttonStyle(.glass).controlSize(.extraLarge).help("拷贝到现在为止的全部文字").accessibilityLabel("拷贝全部文字")
