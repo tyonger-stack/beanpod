@@ -13,9 +13,10 @@ export function parseSpeakerTurns(output, duration, { mergeSilence = true } = {}
     const fields = line.trim().split(/\s+/);
     if (fields[1] !== '--') continue;
     const start = Number(fields[0]), end = Number(fields[2]), label = fields[3];
+    // sherpa 的末段结束时间会略微超出音频时长，越界部分截断而不是丢弃整份结果
     if (fields.length !== 4 || !/^speaker_\d+$/.test(label)
         || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= duration
-        || end <= start || end > duration + 0.05) throw new Error('说话人时间区间无效');
+        || end <= start || end > duration + 0.5) throw new Error('说话人时间区间无效');
     turns.push({ start, end: Math.min(end, duration), label });
   }
   if (!turns.length) throw new Error('未检测到可区分说话人的语音');

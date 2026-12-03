@@ -177,6 +177,36 @@ test('external lock refuses mutation without deleting lock', async t => {
   await assert.rejects(fs.stat(path.join(root, 'library.json')), { code: 'ENOENT' });
 });
 
+test('a leftover lock from a dead owner is cleared while a live owner still blocks writes', async t => {
+  const { root, library } = await fixture(t);
+  await fs.mkdir(path.join(root, '.library-write-lock'));
+  await fs.writeFile(path.join(root, '.library-write-lock.owner'), JSON.stringify({ pid: 2147483647, at: Date.now() - 120000 }));
+  const note = await library.importNote('recovered');
+  assert.equal(note.transcript, 'recovered');
+  await assert.rejects(fs.stat(path.join(root, '.library-write-lock')), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(path.join(root, '.library-write-lock.owner')), { code: 'ENOENT' });
+  await fs.mkdir(path.join(root, '.library-write-lock'));
+  await fs.writeFile(path.join(root, '.library-write-lock.owner'), JSON.stringify({ pid: process.pid, at: Date.now() }));
+  await assert.rejects(library.importNote('blocked'), /busy/);
+  assert.equal((await fs.stat(path.join(root, '.library-write-lock'))).isDirectory(), true);
+});
+
+test('timestamp-only segment edits keep translation and study while text edits drop them', async t => {
+  const { root, library } = await fixture(t);
+  const record = { id: 1, transcript: '原句', segments: [{ start: 0, end: 1, text: '原句', clean: '润色' }], translation: { text: 'translation' }, study: { text: 'study' } };
+  await fs.writeFile(path.join(root, 'library.json'), JSON.stringify([record]));
+  const timed = await library.update(1, { segments: [{ ...record.segments[0], start: 0.5, end: 1.5 }] });
+  assert.deepEqual(timed.translation, record.translation);
+  assert.deepEqual(timed.study, record.study);
+  const added = await library.update(1, { segments: [...timed.segments, { start: 2, text: '新增' }] });
+  assert.equal(added.translation, undefined);
+  assert.equal(added.study, undefined);
+  await library.update(1, { translation: record.translation, study: record.study });
+  const retexted = await library.update(1, { segments: [{ ...timed.segments[0], text: '改写' }, { start: 2, text: '新增' }] });
+  assert.equal(retexted.translation, undefined);
+  assert.equal(retexted.study, undefined);
+});
+
 test('Mac WAV naming works without Windows audioFile field', async t => {
   const { root, library } = await fixture(t);
   await fs.writeFile(path.join(root, 'library.json'), '[{"id":9,"downloaded":true}]');

@@ -34,6 +34,14 @@ test('invalid intervals and empty output fail before transcription', () => {
   for (const output of ['', '-1 -- 2 speaker_01', '3 -- 2 speaker_01', '0 -- 9 speaker_01', '4.01 -- 4.04 speaker_01', '0 -- NaN speaker_01']) assert.throws(() => parseSpeakerTurns(output, 4));
 });
 
+test('an end beyond the audio duration is truncated instead of discarding the whole result', () => {
+  const { windows, speakers } = parseSpeakerTurns('0.031 -- 0.638 speaker_02\n1.685 -- 4.773 speaker_01', 4.72);
+  assert.deepEqual(windows, [{ start: 0.031, end: 0.638, speaker: 0 }, { start: 1.685, end: 4.72, speaker: 1 }]);
+  assert.deepEqual(speakers, ['说话人 1', '说话人 2']);
+  assert.deepEqual(parseSpeakerTurns('0 -- 5.4 speaker_01', 5).windows, [{ start: 0, end: 5, speaker: 0 }]);
+  assert.throws(() => parseSpeakerTurns('0 -- 5.6 speaker_01', 5));
+});
+
 test('non-Qwen and missing assets fail locally', async () => {
   await assert.rejects(runQwenDiarization('unused', { provider: 'cloud' }), /仅支持本机/);
   await assert.rejects(runQwenDiarization('unused', { provider: 'qwen-asr' }, { runtimeDirectory: '/does-not-exist' }), /组件缺失/);

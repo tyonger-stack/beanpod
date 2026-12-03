@@ -19,10 +19,10 @@ async function fixture(t) {
   return { library: new RecordingLibrary(root), root, records };
 }
 
-test('literal replacement persists raw and clean, counts raw only, preserves metadata and unaffected records', async t => {
+test('literal replacement persists raw and clean, counts every replaced hit and preserves metadata', async t => {
   const { library, root, records } = await fixture(t);
   const result = await library.replaceTranscriptWords(1, { from: 'a.b', to: '$&' });
-  assert.equal(result.count, 2);
+  assert.equal(result.count, 3);
   assert.deepEqual(result.changedIds, [1]);
   const persisted = await new RecordingLibrary(root).get(1);
   const { translation, study, ...metadata } = records[0];
@@ -42,11 +42,13 @@ test('all active recordings and concurrent writers share mutation lock', async t
   assert.deepEqual(saved[2], records[2]);
 });
 
-test('speaker-only edits preserve translation/study but line and timing edits invalidate', async t => {
+test('speaker, timing and name edits preserve translation/study but text edits invalidate', async t => {
   const { library, records } = await fixture(t);
   let saved = await library.update(1, { speakers: ['新名字'], segments: [{ ...records[0].segments[0], speaker: 1 }] });
   assert.deepEqual(saved.translation, records[0].translation); assert.deepEqual(saved.study, records[0].study);
   saved = await library.update(1, { segments: [{ ...saved.segments[0], start: 2 }] });
+  assert.deepEqual(saved.translation, records[0].translation); assert.deepEqual(saved.study, records[0].study);
+  saved = await library.update(1, { segments: [{ ...saved.segments[0], text: '改写后的原话' }] });
   assert.equal(saved.translation, undefined); assert.equal(saved.study, undefined);
 });
 
@@ -59,7 +61,7 @@ test('handler remembers in existing validated preferences storage and future ASR
     await writeFile(path.join(root, 'preferences.json'), JSON.stringify(preferences));
   } });
   const result = await handler(1, { from: 'a.b', to: 'new', everywhere: true, remember: true });
-  assert.equal(result.count, 3); assert.equal(result.remembered, true); assert.equal(result.recording.id, 1);
+  assert.equal(result.count, 4); assert.equal(result.remembered, true); assert.equal(result.recording.id, 1);
   assert.deepEqual(invalidated, [1, 2]);
   const loaded = JSON.parse(await readFile(path.join(root, 'preferences.json'), 'utf8'));
   assert.deepEqual(loaded.corrections, [{ from: 'other', to: 'kept' }, { from: 'a.b', to: 'new' }]);
@@ -68,14 +70,33 @@ test('handler remembers in existing validated preferences storage and future ASR
   await assert.rejects(handler(-1, { from: 'x', to: 'y' }));
 });
 
-test('clean-only replacement invalidates but reports zero raw matches; no match preserves analysis', async t => {
+test('clean-only replacement invalidates and reports the polished match; no match preserves analysis', async t => {
   const { library, records } = await fixture(t);
   await library.update(3, { segments: [{ start: 0, text: 'unchanged', clean: 'a.b' }] });
   await library.update(3, { translation: records[2].translation, study: records[2].study });
   const changed = await library.replaceTranscriptWords(3, { from: 'a.b', to: '' });
-  assert.equal(changed.count, 0); assert.deepEqual(changed.changedIds, [3]); assert.equal(changed.recording.segments[0].clean, '');
+  assert.equal(changed.count, 1); assert.deepEqual(changed.changedIds, [3]); assert.equal(changed.recording.segments[0].clean, '');
   const noChange = await library.replaceTranscriptWords(2, { from: 'missing', to: 'new' });
   assert.deepEqual(noChange.recording, records[1]);
+});
+
+test('word replacement keeps the stored transcript separator and rebuilds a missing transcript with spaces', async t => {
+  const { root, library } = await fixture(t);
+  await writeFile(path.join(root, 'library.json'), JSON.stringify([
+    { id: 1, transcript: '你好 世界', segments: [{ start: 0, text: '你好 世界' }] },
+    { id: 2, transcript: '你好 地球', segments: [{ start: 0, text: '你好 地球', clean: '你好 世界' }] },
+    { id: 3, segments: [{ start: 0, text: '你好 世界' }] },
+  ]));
+  const flat = await library.replaceTranscriptWords(1, { from: '世界', to: '星球' });
+  assert.equal(flat.count, 1);
+  assert.equal(flat.recording.transcript, '你好 星球');
+  assert.equal(flat.recording.segments[0].text, '你好 星球');
+  const polished = await library.replaceTranscriptWords(2, { from: '世界', to: '星球' });
+  assert.equal(polished.count, 1);
+  assert.equal(polished.recording.segments[0].clean, '你好 星球');
+  assert.equal(polished.recording.transcript, '你好 地球');
+  const rebuilt = await library.replaceTranscriptWords(3, { from: '世界', to: '星球' });
+  assert.equal(rebuilt.recording.transcript, '你好 星球');
 });
 
 test('removing one rewrite preserves concurrent additions and unrelated metadata', async t => {

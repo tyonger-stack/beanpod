@@ -2,8 +2,9 @@ import { promises as fs, constants } from 'node:fs';
 import path from 'node:path';
 import { randomUUID, randomInt } from 'node:crypto';
 
+// 指纹只比对文字内容：时间戳改动不应作废译文和学习笔记
 const segmentSource = segments => Array.isArray(segments)
-  ? segments.map(segment => [segment?.start, segment?.end ?? null, segment?.text, segment?.clean ?? null])
+  ? segments.map(segment => [segment?.text, segment?.clean ?? null])
   : [];
 
 export function correctionOptions(value) {
@@ -53,6 +54,44 @@ export function validate(records) {
   return records;
 }
 
+const lockBusy = 'Library is busy. A stale .library-write-lock must be inspected before removal.';
+
+function processAlive(pid) {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return error.code === 'EPERM'; }
+}
+
+async function staleLock(lock, owner) {
+  let holder = null;
+  try { holder = JSON.parse(await fs.readFile(owner, 'utf8')); } catch { holder = null; }
+  const born = Number.isFinite(holder?.at) ? holder.at : await fs.stat(lock).then(info => info.mtimeMs, () => null);
+  if (born == null) return true;
+  const age = Date.now() - born;
+  // 刚崩溃的事务留下的锁要留给人工检查，只有持有进程早已消失或明显陈旧的锁才自动清理
+  if (Number.isInteger(holder?.pid) && !processAlive(holder.pid)) return age > 60000;
+  return age > 600000;
+}
+
+async function takeLock(lock, owner) {
+  for (let cleaned = false; ;) {
+    try {
+      await fs.mkdir(lock);
+      break;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      if (cleaned || !(await staleLock(lock, owner))) throw new Error(lockBusy);
+      await fs.rm(lock, { recursive: true, force: true });
+      cleaned = true;
+    }
+  }
+  try {
+    await fs.writeFile(owner, JSON.stringify({ pid: process.pid, at: Date.now() }));
+  } catch (error) {
+    await fs.rm(lock, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 export class RecordingLibrary {
   constructor(rootDir) {
     if (typeof rootDir !== 'string' || !path.isAbsolute(rootDir)) throw new Error('Library directory must be absolute');
@@ -80,13 +119,14 @@ export class RecordingLibrary {
     const previous = queues.get(root) ?? Promise.resolve();
     const pending = previous.catch(() => {}).then(async () => {
       const lock = path.join(root, '.library-write-lock');
-      try { await fs.mkdir(lock); } catch (error) {
-        if (error.code === 'EEXIST') throw new Error('Library is busy. A stale .library-write-lock must be inspected before removal.');
-        throw error;
-      }
+      const owner = path.join(root, '.library-write-lock.owner');
+      await takeLock(lock, owner);
       try {
         return structuredClone(await operation(root));
-      } finally { await fs.rmdir(lock); }
+      } finally {
+        await fs.rm(lock, { recursive: true, force: true });
+        await fs.rm(owner, { force: true });
+      }
     });
     queues.set(root, pending);
     try { return await pending; }
@@ -186,9 +226,11 @@ export class RecordingLibrary {
         if (record.segments?.length) {
           for (const segment of record.segments) {
             segment.text = replace(segment.text, true);
-            if (typeof segment.clean === 'string') segment.clean = replace(segment.clean);
+            if (typeof segment.clean === 'string') segment.clean = replace(segment.clean, true);
           }
-          if (changed) record.transcript = record.segments.map(segment => segment.text).join('\n');
+          // 正文保持原有分隔符，缺失时才按分句重建
+          if (typeof record.transcript === 'string') record.transcript = replace(record.transcript);
+          else if (changed) record.transcript = record.segments.map(segment => segment.text).join(' ');
         } else if (typeof record.transcript === 'string') record.transcript = replace(record.transcript, true);
         if (changed) {
           delete record.translation;
