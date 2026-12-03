@@ -40,6 +40,8 @@ final class MacMicrophoneCapture {
         private let outputFormat: AVAudioFormat
         private var samples: [Float] = []
         private var firstSample = 0
+        private var captionRevision = 0
+        private var previewEnd: Int?
         private var paused = false
         private var level: Float = 0.02
         private var failure: String?
@@ -47,6 +49,8 @@ final class MacMicrophoneCapture {
         private var firstBuffer: Date?
 
         var startedAt: Date? { lock.withLock { firstBuffer } }
+        var currentLevel: Float { lock.withLock { level } }
+        var captureError: String? { lock.withLock { failure } }
 
         init(url: URL, format: AVAudioFormat) throws {
             guard format.sampleRate > 0, format.channelCount > 0,
@@ -117,6 +121,8 @@ final class MacMicrophoneCapture {
                 samples.removeFirst(overflow)
                 firstSample += overflow
                 dropped = true
+                captionRevision += 1
+                previewEnd = nil
             }
         }
 
@@ -130,6 +136,17 @@ final class MacMicrophoneCapture {
             let result = (level, failure, dropped)
             dropped = false
             return result
+        }
+
+        /// 独占队列的听写会话每次取走尚未发送的音频。
+        func drainLiveSamples() -> (samples: [Float], dropped: Bool) {
+            lock.withLock {
+                let result = (samples, dropped)
+                firstSample += samples.count
+                samples = []
+                dropped = false
+                return result
+            }
         }
 
         func takeChunk(final: Bool = false, maximumSeconds: Int = 12) -> Chunk? {
@@ -149,6 +166,48 @@ final class MacMicrophoneCapture {
                 samples.removeFirst(cut)
                 firstSample += cut
                 return Chunk(start: Double(start) / 16000, samples: Array(window.prefix(cut)))
+            }
+        }
+
+        struct CaptionUpdate: Sendable {
+            let chunk: Chunk
+            let committed: Bool
+            let revision: Int
+            let nextSample: Int
+        }
+
+        func captionIsCurrent(_ update: CaptionUpdate) -> Bool {
+            lock.withLock { file != nil && captionRevision == update.revision && firstSample == update.nextSample }
+        }
+
+        /// Start with half a second of speech and revise after each 0.6 seconds of new audio.
+        func takeCaptionUpdate(final: Bool = false, maximumSeconds: Int = 12, firstWindowSamples: Int = 8000, strideSamples: Int = 9600) -> CaptionUpdate? {
+            let limit = maximumSeconds * 16000
+            let snapshot: (Int, Int, Int?, [Float])? = lock.withLock {
+                guard samples.count >= (final ? 4800 : firstWindowSamples) else { return nil }
+                return (firstSample, captionRevision, previewEnd, Array(samples.prefix(limit)))
+            }
+            guard let (start, revision, previousEnd, window) = snapshot else { return nil }
+            let cut = final ? window.count : (window.count >= 32000
+                ? BeanStore.lastPause(in: window, forced: window.count >= limit).map { min(window.count, $0 * 320) }
+                : nil)
+            let end = start + window.count
+            if cut == nil {
+                if let previousEnd, end - previousEnd < strideSamples { return nil }
+                guard BeanStore.hasSpeech(window) else { return nil }
+            }
+            return lock.withLock {
+                guard firstSample == start, captionRevision == revision, previewEnd == previousEnd else { return nil }
+                if let cut, cut > 0 {
+                    samples.removeFirst(cut)
+                    firstSample += cut
+                    previewEnd = nil
+                    return CaptionUpdate(chunk: Chunk(start: Double(start) / 16000,
+                        samples: Array(window.prefix(cut))), committed: true, revision: revision, nextSample: firstSample)
+                }
+                previewEnd = end
+                return CaptionUpdate(chunk: Chunk(start: Double(start) / 16000, samples: window),
+                    committed: false, revision: revision, nextSample: start)
             }
         }
 

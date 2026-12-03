@@ -25,7 +25,7 @@ extension BeanStore {
             }
             return liveNote ?? String(localized: "正在等待遥控器传送声音…")
         }
-        if !settings.liveTranscribe {
+        if !settings.wantsLiveCaptions {
             return String(localized: "未开启「边录边出字」。")
         }
         return localASRReadinessHint ?? String(localized: "本机字幕已就绪。")
@@ -91,12 +91,12 @@ extension BeanStore {
         }
         if justRecorded != nil { keepJustRecorded() }
         refreshASRAvailability()
-        let captions = settings.liveTranscribe && asrAvailable
+        let captions = settings.wantsLiveCaptions && asrAvailable
         liveMarks = []
         liveSegments = []
         liveLevels = []
         liveLevelTotal = 0
-        liveNote = settings.liveTranscribe ? localASRReadinessHint : String(localized: "未开启「边录边出字」。")
+        liveNote = settings.wantsLiveCaptions ? localASRReadinessHint : String(localized: "未开启「边录边出字」。")
         xiaomiCapture = XiaomiCapture(name: name, started: .now, url: url, sink: sink, captions: captions)
         addLog("开始用\(name)录音")
         if captions { beginLocalCaptions(sink, maximumSeconds: 4) }
@@ -134,6 +134,7 @@ extension BeanStore {
         macMeter?.cancel()
         macMeter = nil
         macCaptionSession = nil
+        liveProvisional = nil
         macCaptionTask?.cancel()
         macCaptionTask = nil
         let marks = Self.mergeMarks(liveMarks)

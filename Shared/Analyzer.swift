@@ -50,7 +50,7 @@ nonisolated struct LLMConfig: Sendable {
 nonisolated enum Analyzer {
     // MARK: 调模型
 
-    static func chat(_ config: LLMConfig, system: String, user: String, json: Bool, maxTokens: Int? = nil) async throws -> String {
+    static func chat(_ config: LLMConfig, system: String, user: String, json: Bool, maxTokens: Int? = nil, rawResponse: Bool = false) async throws -> String {
         try Task.checkCancellation()
         guard let url = URL(string: config.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")) + "/chat/completions") else {
             throw AnalyzerError.notConfigured
@@ -83,7 +83,7 @@ nonisolated enum Analyzer {
         if maxTokens != nil, choices.first?["finish_reason"] as? String == "length" {
             throw AnalyzerError.outputLimit
         }
-        return stripThinking(content)
+        return rawResponse ? content : stripThinking(content)
     }
 
     /// 有些模型会把思考过程包在 <think> 里一起吐出来，去掉。

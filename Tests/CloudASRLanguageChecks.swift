@@ -7,12 +7,16 @@ final class UserDefaults {
     private var values: [String: Any] = [:]
     func string(forKey key: String) -> String? { values[key] as? String }
     func object(forKey key: String) -> Any? { values[key] }
+    func bool(forKey key: String) -> Bool { values[key] as? Bool ?? false }
     func array(forKey key: String) -> [Any]? { values[key] as? [Any] }
     func set(_ value: Any, forKey key: String) { values[key] = value }
 }
 enum Keychain {
     static func migrate(_ key: String) -> String { "" }
     static func set(_ value: String, for key: String) {}
+}
+enum DictationTidy {
+    static func boundedPrompt(_ value: String) -> String { value }
 }
 nonisolated enum Profession: String { case general }
 nonisolated enum TranslateStyle: String { case general }
@@ -122,6 +126,13 @@ struct CloudASRLanguageChecks {
         settings.asrModel = ""
         precondition(settings.asrConfig == nil)
         settings.asrModel = englishModel
+
+        UserDefaults.standard.set(true, forKey: "asrUsesSGLang")
+        let migrated = AppSettings()
+        precondition(migrated.engine == .qwen && migrated.localASRModel == .qwen)
+        precondition(!UserDefaults.standard.bool(forKey: "asrUsesSGLang"))
+        precondition(migrated.asrBaseURL == endpoint && migrated.asrModel == englishModel)
+        print("PASS legacy local ASR migrates to llama.cpp and preserves the separate cloud configuration")
 
         precondition(URLProtocol.registerClass(MockASRProtocol.self))
         defer { URLProtocol.unregisterClass(MockASRProtocol.self) }

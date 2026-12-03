@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import Darwin
 import Foundation
 
 /// 用 llama.cpp 在本机跑所选语音模型。录音不出这台电脑。
@@ -8,7 +9,29 @@ actor QwenASR {
 
     static let modelName = "Qwen3-ASR-0.6B-Q8_0.gguf"
     static let projectorName = "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"
-    static let displayName = "Qwen3‑ASR 0.6B"
+    nonisolated static var displayName: String { "Qwen3-ASR " + activeTier.rawValue }
+
+    nonisolated static var selectedTier: QwenDraftModels.Tier {
+        QwenDraftModels.Tier(rawValue: UserDefaults.standard.string(forKey: "qwenASRTier") ?? "")
+            ?? QwenDraftModels.recommendedTier
+    }
+
+    nonisolated static var activeTier: QwenDraftModels.Tier {
+        let selected = selectedTier
+        if QwenDraftModels.Tier(rawValue: UserDefaults.standard.string(forKey: "qwenASRTier") ?? "") != nil ||
+            QwenDraftModels.targetInstalled(selected) != nil { return selected }
+        if let available = QwenDraftModels.Tier.allCases.first(where: { QwenDraftModels.installed($0) != nil }) { return available }
+        return legacySmallModel() == nil ? selected : .small
+    }
+
+    nonisolated static var draftEnabled: Bool {
+        let defaults = UserDefaults.standard
+        return (defaults.object(forKey: "qwenDraftEnabled") ?? defaults.object(forKey: "dictationVoxtDraft")) as? Bool ?? true
+    }
+
+    nonisolated static var bundledServer: URL {
+        Bundle.main.bundleURL.appending(path: "Contents/Helpers/llama-asr/llama-server")
+    }
 
     nonisolated static var modelFolder: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -16,7 +39,7 @@ actor QwenASR {
     }
 
     nonisolated static func locateServer(custom: String) -> URL? {
-        let candidates = [custom, "/opt/homebrew/bin/llama-server", "/usr/local/bin/llama-server",
+        let candidates = [custom, bundledServer.path, "/opt/homebrew/bin/llama-server", "/usr/local/bin/llama-server",
                           "/Applications/Capwise.app/Contents/Helpers/llama-server/llama-server"]
         return candidates.filter { !$0.isEmpty }.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
             .first { FileManager.default.isExecutableFile(atPath: $0.path) }
@@ -30,6 +53,12 @@ actor QwenASR {
             guard LocalLLM.completeGemmaFile(m), LocalLLM.completeGemmaFile(p) else { return nil }
             return (m, p)
         }
+        let tier = activeTier
+        if let files = QwenDraftModels.targetInstalled(tier) { return files }
+        return tier == .small ? legacySmallModel() : nil
+    }
+
+    private nonisolated static func legacySmallModel() -> (model: URL, projector: URL)? {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let folders = [modelFolder, home.appendingPathComponent("Library/Application Support/so.cap.desktop/transcription_models/qwen3-asr-0.6b")]
         for f in folders {
@@ -53,6 +82,9 @@ actor QwenASR {
     private var identity: [String]?
     private var ready = false
     private var port = 0
+    private var apiKey = ""
+    private var instanceName = ""
+    private(set) var lastDraftCounts: (proposed: Int, accepted: Int)?
     private var startupDeadline = ContinuousClock.now
     private var busy = false
     private var stopWhenIdle = false
@@ -61,24 +93,41 @@ actor QwenASR {
 
     private func ensureRunning(serverPath: String, selection: AppSettings.LocalASRModel) async throws -> Int {
         try Task.checkCancellation()
-        guard let server = Self.locateServer(custom: serverPath) else { throw ASRError.noServer }
         guard let files = Self.locateModel(selection: selection) else { throw ASRError.noModel }
-        let requested = [server.path, files.model.path, files.projector.path]
+        let draft = selection == .qwen && Self.draftEnabled ? QwenDraftModels.installed(Self.activeTier)?.draftURL : nil
+        let preferredServer = draft != nil && FileManager.default.isExecutableFile(atPath: Self.bundledServer.path) ? Self.bundledServer.path : serverPath
+        guard let server = Self.locateServer(custom: preferredServer) else { throw ASRError.noServer }
+        let requested = [server.path, files.model.path, files.projector.path, draft?.path ?? ""]
         if identity == requested, let process, process.isRunning {
             if ready { return port }
             return try await waitUntilReady(process, port: port, deadline: startupDeadline)
         }
         stopNow()
         identity = requested
+        apiKey = UUID().uuidString
+        instanceName = "beanpod-" + UUID().uuidString
 
         port = Int.random(in: 39000...39900)
         let p = Process()
         // 用一层 sh 盯着豆仓的进程：豆仓退出（哪怕是崩溃），转写服务也跟着退，不留孤儿进程
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        p.arguments = ["-c", #"parent=$1; shift; "$@" & child=$!; trap 'kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; exit 0' TERM INT; while kill -0 "$parent" 2>/dev/null && kill -0 "$child" 2>/dev/null; do sleep 1; done; kill "$child" 2>/dev/null"#,
+        p.arguments = ["-c", """
+                       parent=$1
+                       shift
+                       stopping=0
+                       trap 'stopping=1' TERM INT
+                       "$@" &
+                       child=$!
+                       while [ "$stopping" -eq 0 ] && kill -0 "$parent" 2>/dev/null && kill -0 "$child" 2>/dev/null; do
+                           sleep 1
+                       done
+                       kill -TERM "$child" 2>/dev/null
+                       wait "$child"
+                       """,
                        "beanpod-asr", String(ProcessInfo.processInfo.processIdentifier), server.path,
                        "-m", files.model.path, "--mmproj", files.projector.path,
-                       "--host", "127.0.0.1", "--port", String(port), "-c", "4096", "-np", "1", "--log-disable"] + (selection == .gemma ? ["--jinja", "--reasoning-budget", "0", "--chat-template-kwargs", #"{"enable_thinking":false}"#] : [])
+                       "--host", "127.0.0.1", "--port", String(port), "-c", "4096", "-np", "1", "--api-key", apiKey, "--alias", instanceName, "--log-disable"] + (selection == .gemma ? ["--jinja", "--reasoning-budget", "0", "--chat-template-kwargs", #"{"enable_thinking":false}"#] : [])
+        if let draft { p.arguments?.append(contentsOf: ["-md", draft.path, "--spec-type", "draft-dflash", "--spec-draft-n-max", "7", "-fa", "on"]) }
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
         do { try p.run() } catch { throw ASRError.startFailed(error.localizedDescription) }
@@ -90,21 +139,24 @@ actor QwenASR {
     }
 
     private func waitUntilReady(_ p: Process, port: Int, deadline: ContinuousClock.Instant) async throws -> Int {
-        let health = URL(string: "http://127.0.0.1:\(port)/health")!
+        let models = URL(string: "http://127.0.0.1:\(port)/v1/models")!
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
             guard process === p, p.isRunning else {
                 throw ASRError.startFailed(String(localized: "进程退出了，可能是模型文件损坏或内存不够"))
             }
-            let request = URLRequest(url: health, timeoutInterval: 2)
+            var request = URLRequest(url: models, timeoutInterval: 2)
+            request.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization")
             let response = try? await URLSession.shared.data(for: request)
             try Task.checkCancellation()
             guard process === p, p.isRunning else { throw CancellationError() }
-            if (response?.1 as? HTTPURLResponse)?.statusCode == 200 {
+            if let response, (response.1 as? HTTPURLResponse)?.statusCode == 200,
+               let object = try? JSONSerialization.jsonObject(with: response.0) as? [String: Any],
+               let listed = object["data"] as? [[String: Any]], listed.contains(where: { $0["id"] as? String == instanceName }) {
                 ready = true
                 return port
             }
-            try await Task.sleep(for: .milliseconds(500))
+            try await Task.sleep(for: .milliseconds(125))
         }
         if process === p, p.isRunning, ready { return port }
         if process === p { stopNow() }
@@ -125,7 +177,10 @@ actor QwenASR {
         stopWhenIdle = false
         ready = false
         identity = nil
-        process?.terminate()
+        if let process, process.isRunning {
+            // Signal only the supervisor. It forwards one signal to llama-server.
+            _ = kill(process.processIdentifier, SIGTERM)
+        }
         process = nil
     }
 
@@ -183,11 +238,43 @@ actor QwenASR {
         return parts.joined()
     }
 
-    func transcribe(_ url: URL, serverPath: String, selection: AppSettings.LocalASRModel = .qwen, progress: @Sendable @escaping (Double) -> Void) async throws -> [Segment] {
+    func transcribe(_ url: URL, serverPath: String, selection: AppSettings.LocalASRModel = .qwen, diarize: Bool = false, progress: @Sendable @escaping (Double) -> Void) async throws -> [Segment] {
         try await acquire()
         defer { release() }
         let backend = try await prepare(serverPath: serverPath, selection: selection)
         let samples = try Self.loadMono16k(url)
+        if diarize && selection == .qwen {
+            let windows = try await SpeakerDiarization.windows(wav: Self.wav(samples), duration: Double(samples.count) / 16000)
+            var out: [Segment] = []
+            for (i, window) in windows.enumerated() {
+                try Task.checkCancellation()
+                progress(Double(i) / Double(windows.count))
+                let start = max(0, Int(window.start * 16000))
+                let end = min(samples.count, Int(window.end * 16000))
+                guard end > start else { continue }
+                let turn = Array(samples[start..<end])
+                for chunk in Self.sentenceChunks(turn) {
+                    try Task.checkCancellation()
+                    let piece = Array(turn[chunk])
+                    guard BeanStore.hasSpeech(piece) else { continue }
+                    let text = try await recognize(Self.wav(piece), with: backend)
+                    if !text.isEmpty, !BeanStore.isFiller(text) {
+                        out.append(Segment(start: Double(start + chunk.lowerBound) / 16000, text: text, speaker: window.speaker))
+                    }
+                }
+            }
+            try Task.checkCancellation()
+            guard !out.isEmpty else { throw SpeakerDiarization.Failure.invalidOutput }
+            var speakerIDs: [Int: Int] = [:]
+            for i in out.indices {
+                if let speaker = out[i].speaker {
+                    if speakerIDs[speaker] == nil { speakerIDs[speaker] = speakerIDs.count }
+                    out[i].speaker = speakerIDs[speaker]
+                }
+            }
+            progress(1)
+            return out
+        }
         // 按停顿切成一句一句的，每句都有自己的时间，方便点着听、标说话人
         let chunks = Self.sentenceChunks(samples)
         var out: [Segment] = []
@@ -214,14 +301,17 @@ actor QwenASR {
     private func recognize(_ wav: Data, port: Int, selection: AppSettings.LocalASRModel) async throws -> String {
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/v1/chat/completions")!, timeoutInterval: 180)
         request.httpMethod = "POST"
+        request.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var content: [[String: Any]] = [["type": "input_audio", "input_audio": ["data": wav.base64EncodedString(), "format": "wav"]]]
         if selection == .gemma {
             content.insert(["type": "text", "text": "Transcribe the audio verbatim in its original language. For Chinese speech, use Simplified Chinese characters. Output only the transcription, without explanations, labels, timestamps, or translations."], at: 0)
         }
+        var messages: [[String: Any]] = [["role": "user", "content": content]]
+        if selection == .qwen { messages.insert(["role": "system", "content": ""], at: 0) }
         let body: [String: Any] = [
-            "temperature": 0, "max_tokens": 512,
-            "messages": [["role": "user", "content": content]],
+            "temperature": 0, "max_tokens": 2048, "cache_prompt": false,
+            "messages": messages,
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -230,7 +320,11 @@ actor QwenASR {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = root["choices"] as? [[String: Any]],
               let message = choices.first?["message"] as? [String: Any],
-              let content = message["content"] as? String else { return "" }
+              let content = message["content"] as? String else { throw ASRError.http(code, "转写响应缺少正文") }
+        guard choices.first?["finish_reason"] as? String == "stop" else { throw ASRError.http(code, "转写未完成") }
+        lastDraftCounts = nil
+        if let timings = root["timings"] as? [String: Any], let proposed = timings["draft_n"] as? Int,
+           let accepted = timings["draft_n_accepted"] as? Int { lastDraftCounts = (proposed, accepted) }
         if selection == .qwen { return Self.clean(content) }
         let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
         return selection == .gemma ? ChineseScript.simplified(text) : text

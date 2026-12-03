@@ -58,6 +58,7 @@ final class BeanStore {
 
     /// 语音输入时的实时收音：录音豆边录边把音频传过来。
     struct LiveCapture {
+        let id = UUID()
         var fileID: UInt32?
         var decryptor: FileDecryptor?
         /// 按序号存每一帧。实时传输是从请求那一刻开始的，开头的几帧要事后单独补。
@@ -83,7 +84,21 @@ final class BeanStore {
 
     // 实时转写
     var liveActive = false
-    var liveSegments: [Segment] = []
+    var liveSegments: [Segment] = [] {
+        didSet {
+            #if os(macOS)
+            syncLiveTranscriptAssist()
+            #endif
+        }
+    }
+    #if os(macOS)
+    var liveProvisional: Segment?
+    @ObservationIgnored var liveCaptionSession: UUID?
+    var liveAssist = LiveTranscriptAssistState()
+    @ObservationIgnored var liveAssistCursor = 0
+    @ObservationIgnored var liveAssistVisible = false
+    @ObservationIgnored var liveAssistTask: Task<Void, Never>?
+    #endif
     /// 还没出字的那一小段已经攒了多少秒声音。
     var livePending: TimeInterval = 0
     var liveNote: String?
@@ -219,13 +234,13 @@ final class BeanStore {
         var detail = ""
         var action: Action?
         enum Action: Equatable {
-            case settings, device, download(UInt32), process(UInt32), screenPermission, micPermission
+            case settings, device, download(UInt32), process(UInt32), retranscribe(UInt32), screenPermission, micPermission
             var label: String {
                 switch self {
                 case .settings: String(localized: "打开设置")
                 case .device: String(localized: "去设备页")
                 case .download: String(localized: "重新下载")
-                case .process: String(localized: "再试一次")
+                case .process, .retranscribe: String(localized: "再试一次")
                 case .screenPermission, .micPermission: String(localized: "打开系统设置")
                 }
             }
@@ -247,6 +262,7 @@ final class BeanStore {
         switch action {
         case .download(let id): download(id)
         case .process(let id): process(id)
+        case .retranscribe(let id): process(id, retranscribe: true)
         #if os(macOS)
         case .screenPermission:
             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
@@ -290,6 +306,11 @@ final class BeanStore {
     @ObservationIgnored var workQueue: [UInt32] = []
     /// 要重新转写的录音：旧文字稿留到新的转出来为止
     @ObservationIgnored var retranscribing: Set<UInt32> = []
+    @ObservationIgnored var speakerDiarizationSources: [UInt32: Recording] = [:]
+    #if os(macOS)
+    var speakerRelabelJobs: [UInt32: SpeakerRelabel.Job] = [:]
+    @ObservationIgnored var speakerRelabelTasks: [UInt32: Task<Void, Never>] = [:]
+    #endif
     /// 这几条重新转写时走云端（录音页「交给云端重转」），不管平时用哪个引擎。
     @ObservationIgnored var viaCloud: Set<UInt32> = []
 
@@ -593,6 +614,7 @@ final class BeanStore {
     /// 结束这条录音。结束后设备才把它当成一条完整的录音，才能下载；下次再录是新的一条。
     func finishRecording() {
         #if os(macOS)
+        setLiveTranscriptAssistVisible(false)
         if xiaomiRecording { finishXiaomiRecording(); return }
         #endif
         if macRec != .off { finishMacRecording(); return }
@@ -851,6 +873,16 @@ final class BeanStore {
                 l.frames[s.sequence] = l.decryptor?.decrypt(s.data, sequence: s.sequence) ?? s.data
                 if s.marked, !l.scratch { addMark(Double(s.sequence) * 0.02) }
             }
+            #if os(macOS)
+            if !l.scratch, liveCaptionSession != nil, let newest = l.frames.keys.max(), newest >= 1200 {
+                let floor = newest - 1199
+                if l.frames.keys.contains(where: { $0 < floor }) {
+                    l.frames = l.frames.filter { $0.key >= floor }
+                    liveProvisional = nil
+                    liveNote = String(localized: "字幕处理较慢，已跳过部分实时字幕。完整录音仍会在结束后转写。")
+                }
+            }
+            #endif
             l.lastActivity = .now
             // 开头补齐了就叫停，不用把整段再传一遍
             if let until = l.fillUntil, (0..<until).allSatisfy({ l.frames[$0] != nil }) {
@@ -1137,6 +1169,19 @@ final class BeanStore {
         let data = try? JSONEncoder().encode(recordings.filter(\.downloaded))
         try? data?.write(to: libraryURL, options: .atomic)
     }
+
+    #if os(macOS)
+    func commitSpeakerRelabel(_ id: UInt32, snapshot: SpeakerRelabel.Snapshot, result: SpeakerRelabel.Result) throws {
+        guard let index = recordings.firstIndex(where: { $0.id == id && $0.downloaded }) else {
+            throw SpeakerRelabel.Failure.stale
+        }
+        var updated = recordings
+        updated[index] = try result.applying(to: updated[index], matching: snapshot)
+        let data = try JSONEncoder().encode(updated.filter(\.downloaded))
+        try data.write(to: libraryURL, options: .atomic)
+        recordings = updated
+    }
+    #endif
 
     func rename(_ id: UInt32, to title: String) {
         guard let i = recordings.firstIndex(where: { $0.id == id }) else { return }

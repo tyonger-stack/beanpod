@@ -27,6 +27,9 @@ targets:
         excludes: [MascotAssets]
       - path: Shared
         excludes: [MascotArt]
+      - path: ThirdParty/Voxt
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: BeanKit
       - target: beanpod-cli
@@ -40,6 +43,9 @@ targets:
         script: |
           mkdir -p "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"
           cp -f "$BUILT_PRODUCTS_DIR/beanpod" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/beanpod"
+      - name: Embed llama.cpp for Qwen3-ASR
+        basedOnDependencyAnalysis: false
+        script: /bin/bash "$SRCROOT/scripts/embed-llama-asr.sh"
       - name: Embed verified FunASR Paraformer helper
         basedOnDependencyAnalysis: false
         script: |
@@ -71,8 +77,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.andyhu.beanpod
-        MARKETING_VERSION: "0.1.20"
-        CURRENT_PROJECT_VERSION: "21"
+        MARKETING_VERSION: "0.1.27"
+        CURRENT_PROJECT_VERSION: "28"
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_IDENTITY: "-"
         ENABLE_HARDENED_RUNTIME: NO

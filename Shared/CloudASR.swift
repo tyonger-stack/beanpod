@@ -36,6 +36,13 @@ nonisolated enum CloudASRError: LocalizedError {
 /// 长录音切成不超过五分钟的段，逐段上传；每段先压成小文件再传，省流量。
 /// 服务商给不给时间戳不一定：给了就用它的分句，没给就按标点自己分句、按字数估时间。
 nonisolated enum CloudASR {
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
     static let presets: [(name: String, url: String, model: String)] = [
         (String(localized: "小米 MiMo"), "https://api.xiaomimimo.com/v1", "mimo-v2.5-asr"),
         (String(localized: "硅基流动"), "https://api.siliconflow.cn/v1", "FunAudioLLM/SenseVoiceSmall"),
@@ -72,7 +79,7 @@ nonisolated enum CloudASR {
             }
         }
         var out: [Segment] = []
-        var plain = false   // 这家不认压缩格式或带时间戳的返回时，退回最朴素的请求
+        var plain = false
         for (n, range) in batches.enumerated() {
             let piece = Array(samples[range])
             let offset = Double(range.lowerBound) / 16000
@@ -172,10 +179,11 @@ nonisolated enum CloudASR {
         req.timeoutInterval = 180
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         if !config.key.isEmpty { req.setValue("Bearer \(config.key)", forHTTPHeaderField: "Authorization") }
-        let (data, response) = try await URLSession.shared.upload(for: req, from: body)
+        let delegate: NoRedirect? = ["localhost", "127.0.0.1", "::1", "[::1]"].contains(endpoint.host?.lowercased() ?? "") ? NoRedirect() : nil
+        let (data, response) = try await URLSession.shared.upload(for: req, from: body, delegate: delegate)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) else { throw CloudASRError.http(code, String(decoding: data, as: UTF8.self)) }
-        return try parse(data, seconds: seconds, requireJSON: config.api == .openAI)
+        return try parse(data, seconds: seconds, requireJSON: config.api != .automatic)
     }
 
     /// 读返回：有分句和时间就用；只有一整段文字就自己分句。

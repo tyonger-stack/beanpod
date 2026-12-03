@@ -19,10 +19,16 @@ nonisolated enum Transcriber {
         ("zh-CN", "普通话"), ("zh-TW", "國語（繁體）"), ("yue-CN", "粤语"), ("en-US", "English"), ("ja-JP", "日本語"),
     ]
 
-    static func transcribe(_ url: URL, language: String) async throws -> String {
-        let status = await withCheckedContinuation { (c: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in
-            SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0) }
+    static func requestAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
+        await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { @Sendable status in
+                continuation.resume(returning: status)
+            }
         }
+    }
+
+    static func transcribe(_ url: URL, language: String) async throws -> String {
+        let status = await requestAuthorization()
         guard status == .authorized else { throw TranscribeError.denied }
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: language)), recognizer.isAvailable,
               recognizer.supportsOnDeviceRecognition else { throw TranscribeError.unsupported(language) }
