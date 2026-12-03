@@ -70,7 +70,7 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
   function enqueueLive(session, bytes, start, committed = true) {
     if (session.liveEnabled === false || !api.liveTranscribe) return;
     session.captionEpoch = (session.captionEpoch || 0) + 1;
-    const job = { bytes, start, boundary: session.captionBoundary || 0, committed: committed !== false, epoch: session.captionEpoch };
+    const job = { bytes, start, asrPrepared: session.recorder?.asrPrepared === true, boundary: session.captionBoundary || 0, committed: committed !== false, epoch: session.captionEpoch };
     const queue = session.captionQueue ||= [];
     if (!job.committed && queue.length && !queue[queue.length - 1].committed) queue[queue.length - 1] = job;
     else queue.push(job);
@@ -81,7 +81,7 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
     const job = session.captionQueue.shift();
     session.captionBusy = true;
     session.note = '正在实时转写…';
-    void api.liveTranscribe(job.bytes).then(result => {
+    void api.liveTranscribe(job.bytes, false, job.asrPrepared === true).then(result => {
       if (!active(session.phase)) return;
       if (!job.committed && job.epoch !== session.captionEpoch) return;
       if (job.committed) {
@@ -198,13 +198,14 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
         if (!api.armSystemCapture(true)) throw new Error('无法申请系统音频');
         display = navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
       }
-      await audio.open(display);
+      await audio.open(display, () => api.capturePreferences?.());
       if (session !== local || audio.closed) return;
-      const recorder = new PCMRecorder(audio, { onClip(bytes, start, committed) {
+      const capturePrefs = await api.capturePreferences?.();
+      const recorder = new PCMRecorder(audio, { voxtOptimization: capturePrefs?.voxtOptimization === true, onClip(bytes, start, committed) {
         if (local === session) enqueueLive(session, bytes, start, committed);
       } });
       recorder.onlimit = () => { status('已达到单次录音容量限制，正在保存。'); finish(); };
-      configureLive(session, await api.capturePreferences?.());
+      configureLive(session, capturePrefs);
       if (local !== session || audio.closed) return;
       session.recorder = recorder;
       const chunks = [];

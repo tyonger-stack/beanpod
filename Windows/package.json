@@ -109,7 +109,10 @@
     "asarUnpack": [
       "local/asr-conversion-worker.mjs",
       "scripts/convert-asr-dflash.mjs",
-      "transport/**/*.ps1"
+      "transport/**/*.ps1",
+      "local/voxt-worker.mjs",
+      "client/voxt-dsp.mjs",
+      "client/pcm-wav.mjs"
     ],
     "extraResources": [
       {

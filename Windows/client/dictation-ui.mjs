@@ -51,7 +51,7 @@ export function installDictationUI(ui, api=window.workbench, beanpod=window.bean
       if (session.preview || active !== session || session.stopPending || recorder.samples - lastEnd < rate) return;
       const end = Math.min(recorder.samples, start + windowSamples);
       lastEnd = end;
-      session.preview = beanpod.liveTranscribe(recorder.snapshot(start, end), true).then(({text}) => {
+      session.preview = beanpod.liveTranscribe(recorder.snapshot(start, end), true, recorder.asrPrepared).then(({text}) => {
         if (active !== session || session.stopPending) return;
         const shown = [committed, text].filter(Boolean).join(' ');
         if (text) { output.value = shown; notify(shown.slice(-160), 'partial'); }
@@ -114,9 +114,9 @@ export function installDictationUI(ui, api=window.workbench, beanpod=window.bean
             void api.invoke('dictation','gesture',session.token).catch(error=>{clearTimeout(timeout);window.removeEventListener('beanpod-dictation-gesture',gesture);reject(error);});
           });
         }
-        try{await session.audio.open(display);}finally{if(display)beanpod.armSystemCapture(false);}
+        try{await session.audio.open(display, session.prefs);}finally{if(display)beanpod.armSystemCapture(false);}
         if(active!==session){await cleanup(session);return;}
-        const recorder=new PCMRecorder(session.audio,{maxBytes:7*1024*1024});session.recorder=recorder;
+        const recorder=new PCMRecorder(session.audio,{maxBytes:7*1024*1024,voxtOptimization:session.prefs.voxtOptimization === true,retainSnapshots:true});session.recorder=recorder;
         recorder.ondataavailable=e=>{session.blob=e.data;};
         recorder.onlimit=()=>api.invoke('dictation','toggle');
         recorder.onstop=async()=>{

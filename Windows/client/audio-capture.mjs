@@ -14,13 +14,32 @@ export class AudioCapture {
     for (const track of stream.getAudioTracks()) track.addEventListener('ended', () => { if (!this.closed) this.onEnded(); });
     return stream;
   }
-  async open(displayPromise) {
+  async open(displayPromise, preferences = {}) {
     try {
       if (displayPromise) {
         const display = await this.retain(displayPromise);
         display.getVideoTracks().forEach(track => track.stop());
       }
-      if (this.mode !== 'system') await this.retain(navigator.mediaDevices.getUserMedia({ audio: true, video: false }));
+      if (this.mode !== 'system') {
+        const prefs = typeof preferences === 'function' ? await preferences() : preferences;
+        if (this.closed) throw new Error('录音已取消');
+        const labels = { echoCancellation: '回声消除 / Echo cancellation', noiseSuppression: '降噪 / Noise suppression', autoGainControl: '自动增益 / Automatic gain control' };
+        const requested = Object.fromEntries(Object.keys(labels).map(key => [key, prefs?.[key] !== false]));
+        const audio = {};
+        const supported = navigator.mediaDevices.getSupportedConstraints();
+        for (const [key, enabled] of Object.entries(requested)) {
+          if (supported[key]) audio[key] = { exact: enabled };
+          else if (enabled) throw new Error(`不支持 ${labels[key]}。请在设置中关闭此项后重试。Unsupported; turn this setting off and retry.`);
+        }
+        const microphone = await this.retain(navigator.mediaDevices.getUserMedia({ audio: Object.keys(audio).length ? audio : true, video: false }));
+        this.microphoneSettings = microphone.getAudioTracks()[0].getSettings();
+        this.microphoneProcessing = Object.fromEntries(Object.entries(requested).map(([key, enabled]) => [key, { requested: enabled, actual: this.microphoneSettings[key] ?? null }]));
+        for (const [key, { exact }] of Object.entries(audio)) {
+          if (this.microphoneSettings[key] !== exact && !(exact === false && this.microphoneSettings[key] === undefined)) {
+            throw new Error(`未能应用 ${labels[key]} (${key})。请检查设备或调整此设置后重试。Check your device or change this setting and retry.`);
+          }
+        }
+      }
       if (this.closed || this.streams.some(stream => stream.getAudioTracks().some(track => track.readyState !== 'live'))) throw new Error('音频来源已结束');
       this.context = new AudioContext({ sampleRate: 16000 });
       this.destination = this.context.createMediaStreamDestination();

@@ -7,7 +7,11 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const out = process.env.EVIDENCE_DIR || path.resolve(root, '../.omo/evidence/system-audio');
 await mkdir(out, { recursive: true });
 const libraryDir = path.join(out, `library-${Date.now()}`);
-const app = await electron.launch({ args: [root], env: { ...process.env, BEANPOD_USER_DATA_DIR: path.join(out, `profile-${Date.now()}`), BEANPOD_LIBRARY_DIR: libraryDir } });
+const profile = path.join(out, `profile-${Date.now()}`);
+await mkdir(profile, { recursive: true });
+await writeFile(path.join(profile, 'preferences.json'), JSON.stringify({ language: 'zh-Hans', autoProcess: false }));
+await writeFile(path.join(profile, 'workbench.json'), JSON.stringify({ welcome: true, http: false, watchClipboard: false }));
+const app = await electron.launch({ args: [root], env: { ...process.env, BEANPOD_USER_DATA_DIR: profile, BEANPOD_LIBRARY_DIR: libraryDir } });
 const observations = [];
 try {
   const page = await app.firstWindow();
@@ -36,7 +40,11 @@ try {
     navigator.mediaDevices.getUserMedia = async options => {
       fixture.calls.push({ kind: 'microphone', options });
       if (fixture.failure === 'microphone') throw new Error('microphone denied');
-      return tone(440);
+      const stream = tone(440);
+      const track = stream.getAudioTracks()[0];
+      const settings = track.getSettings.bind(track);
+      track.getSettings = () => ({ ...settings(), ...Object.fromEntries(Object.entries(options.audio).map(([key, value]) => [key, value.exact])) });
+      return stream;
     };
     navigator.mediaDevices.getDisplayMedia = async options => {
       fixture.calls.push({ kind: 'system', options, active: navigator.userActivation.isActive });
@@ -67,7 +75,7 @@ try {
     await page.waitForFunction(() => document.querySelector('#status').textContent === '录音已保存。');
     if (await page.locator('#keep-recording').isVisible()) await page.click('#keep-recording');
     await page.click('#show-library');
-    await page.locator('#list button').filter({hasText:'音频'}).first().click();
+    await page.locator('#list > button').first().click();
     await page.waitForFunction(() => document.querySelector('#player').readyState >= 2);
     await page.evaluate(() => document.querySelector('#player').play());
     await page.waitForTimeout(100);

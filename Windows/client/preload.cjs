@@ -22,7 +22,7 @@ contextBridge.exposeInMainWorld('beanpod', Object.freeze({
   setPlaybackRate:rate=>ipcRenderer.invoke('settings:playbackRate',rate),
   cancelLiveAssist: sessionId => ipcRenderer.invoke('cloud:cancelLiveAssist', sessionId),
   liveAssist: payload => ipcRenderer.invoke('cloud:liveAssist', payload),
-  liveTranscribe: (bytes, preview = false) => ipcRenderer.invoke('cloud:liveTranscribe', bytes, preview),
+  liveTranscribe: (bytes, preview = false, asrPrepared = false) => ipcRenderer.invoke('cloud:liveTranscribe', bytes, preview, asrPrepared),
   warmTranscribe: () => ipcRenderer.invoke('cloud:warmTranscribe'),
   openSettings: pane => ipcRenderer.invoke('settings:open', pane),
   connectDevice: () => ipcRenderer.invoke('device:connect'),

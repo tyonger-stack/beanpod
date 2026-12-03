@@ -1,3 +1,4 @@
+import { withVoxtAudio } from '../local/voxt-audio.mjs';
 import { assessQwenHardware } from '../local/asr-profile.mjs';
 import { probeLlamaRuntime } from '../local/llama-runtime.mjs';
 import { resolveQwenConfig, qwenPaths, qwenInventory, isManagedQwen, createQwenAssessment } from '../local/qwen-tiers.mjs';
@@ -83,6 +84,8 @@ assets.set('/wifi-controls.mjs', path.join(here, 'wifi-controls.mjs'));
 assets.set('/xiaomi-controls.mjs', path.join(here, 'xiaomi-controls.mjs'));
 assets.set('/xiaomi/session.mjs', path.join(here, '../xiaomi/session.mjs'));
 assets.set('/xiaomi/audio.mjs', path.join(here, '../xiaomi/audio.mjs'));
+assets.set('/pcm-wav.mjs', path.join(here, 'pcm-wav.mjs'));
+assets.set('/voxt-dsp.mjs', path.join(here, 'voxt-dsp.mjs'));
 assets.set('/pcm-recorder.mjs', path.join(here, 'pcm-recorder.mjs'));
 assets.set('/i18n.mjs', path.join(here, 'i18n.mjs'));
 assets.set('/localizations.mjs', path.join(here, 'localizations.mjs'));
@@ -160,13 +163,15 @@ function transcriptAssistOptions(signal, timeoutMs = 25000) {
       ? runtimePreference(selectModel(modelSettings.models, 'analysis', 'local')) : getAnalysisConfig() };
 }
 async function transcribeWithModel(file, config, options = {}) {
-  const response = await executeWithFallback(config, options.signal, async (model, signal) => {
-    model = await resolveASRRuntime(model);
-    if (!['whisper', 'paraformer', 'funasr-nano', 'system', 'qwen-asr', 'gemma-asr'].includes(model.provider)) return transcribeFile(file, model, { ...options, signal });
-    const result = ['qwen-asr', 'gemma-asr'].includes(model.provider) ? await runMultimodal(file, model, { signal }) : model.provider === 'system' ? await runSystemSpeech(file, model, { signal }) : model.provider === 'whisper' ? await runWhisper(file, model, { signal }) : await runFunASR(file, model, { signal });
-    return options.detailed ? result : result.transcript;
+  return withVoxtAudio(file, !options.asrPrepared && preferences.voxtOptimization === true, options.signal, async file => {
+    const response = await executeWithFallback(config, options.signal, async (model, signal) => {
+      model = await resolveASRRuntime(model);
+      if (!['whisper', 'paraformer', 'funasr-nano', 'system', 'qwen-asr', 'gemma-asr'].includes(model.provider)) return transcribeFile(file, model, { ...options, signal });
+      const result = ['qwen-asr', 'gemma-asr'].includes(model.provider) ? await runMultimodal(file, model, { signal }) : model.provider === 'system' ? await runSystemSpeech(file, model, { signal }) : model.provider === 'whisper' ? await runWhisper(file, model, { signal }) : await runFunASR(file, model, { signal });
+      return options.detailed ? result : result.transcript;
+    });
+    return options.detailed ? { ...response.value, modelUsed: response.model } : response.value;
   });
-  return options.detailed ? { ...response.value, modelUsed: response.model } : response.value;
 }
 async function getASRConfig(mode=preferences.asrMode) {
   if (modelSettings?.models.asr || ['gateway','cloud','system','local'].includes(mode)) return resolveASRRuntime(selectModel(modelSettings.models, 'asr', mode));
@@ -455,7 +460,7 @@ async function registerIPC() {
       return true;
     } catch { return false; }
   });
-  handle('cloud:liveTranscribe', async (bytes, preview = false) => {
+  handle('cloud:liveTranscribe', async (bytes, preview = false, asrPrepared = false) => {
     await preferenceWrite;
     if (!(bytes instanceof Uint8Array) || bytes.byteLength < 44 || bytes.byteLength > 8 * 1024 * 1024 || Buffer.from(bytes.subarray(0, 4)).toString() !== 'RIFF' || Buffer.from(bytes.subarray(8, 12)).toString() !== 'WAVE') throw new Error('Invalid WAV audio');
     if (liveRequest) throw new Error('正在转写上一段声音');
@@ -471,7 +476,7 @@ async function registerIPC() {
       dir = await mkdtemp(path.join(os.tmpdir(), 'beanpod-live-'));
       const file = path.join(dir, 'clip.wav');
       await writeFile(file, bytes);
-      const result = await transcribeWithModel(file, config, { detailed: true, signal: AbortSignal.timeout((config.timeoutSeconds + (config.fallback?.timeoutSeconds || 0)) * 1000) });
+      const result = await transcribeWithModel(file, config, { detailed: true, asrPrepared: asrPrepared === true, signal: AbortSignal.timeout((config.timeoutSeconds + (config.fallback?.timeoutSeconds || 0)) * 1000) });
       return { text: correctTranscript(result.transcript, preferences.corrections), segments: result.segments.map(segment => ({ ...segment, text: correctTranscript(segment.text, preferences.corrections) })) };
     } finally { liveRequest = false; if (dir) await rm(dir, { recursive: true, force: true }); }
   });
@@ -541,7 +546,7 @@ async function registerIPC() {
       let material;
       if (kind === 'transcribe') {
         const result = diarize
-          ? await runQwenDiarization(await library.audioPath(id), config, { signal: controller.signal })
+          ? await withVoxtAudio(await library.audioPath(id), preferences.voxtOptimization === true, controller.signal, file => runQwenDiarization(file, config, { signal: controller.signal }))
           : await transcribeWithModel(await library.audioPath(id), config, { signal: controller.signal, detailed: true });
         clearTimeout(timer);
         const corrected = preferences.transcriptAssist && preferences.transcriptAssist !== 'off'

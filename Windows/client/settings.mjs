@@ -248,7 +248,14 @@ $('dictation-prompt-apply').onclick = () => applyDictationPrompt($('dictation-pr
 $('dictation-prompt-reset').onclick = () => applyDictationPrompt('');
 $('dictation-status-check').onclick=refreshDictationStatus;
 $('settings-dictation-trial').onclick=()=>api.dictation('trial').catch(error=>{$('dictation-shortcut-status').textContent=error.message;});
-for (const element of document.querySelectorAll('[data-preference]')) element.onchange = () => savePreference({ [element.dataset.preference]: element.type === 'checkbox' ? element.checked : element.dataset.preference === 'dictationRetentionDays' ? Number(element.value) : element.value });
+const audioControls = [...document.querySelectorAll('[data-preference="echoCancellation"], [data-preference="noiseSuppression"], [data-preference="autoGainControl"]')];
+for (const control of audioControls) control.disabled = true;
+for (const element of document.querySelectorAll('[data-preference]')) element.onchange = async () => {
+  const audioChange = audioControls.includes(element);
+  if (audioChange) audioControls.forEach(control => { control.disabled = true; });
+  try { await savePreference({ [element.dataset.preference]: element.type === 'checkbox' ? element.checked : element.dataset.preference === 'dictationRetentionDays' ? Number(element.value) : element.value }); }
+  finally { if (audioChange) audioControls.forEach(control => { control.disabled = false; }); }
+};
 $('vocabulary-form').onsubmit = async event => {
   event.preventDefault();
   const from = $('correction-from').value.trim();
@@ -312,7 +319,7 @@ $('copy-command').onclick = async () => {
 };
 showPane(new URLSearchParams(location.search).get('pane') || localStorage.getItem('settingsPane') || 'general');
 api.onSettingsPane(pane => showPane(pane));
-try { settings = await api.getSettings(); renderSettings(); }
+try { settings = await api.getSettings(); renderSettings(); audioControls.forEach(control => { control.disabled = false; }); }
 catch (error) { $('settings-status').textContent = `无法读取设置：${error.message}`; }
 
 for (const button of document.querySelectorAll('[data-local-provider]')) button.onclick = async () => {
