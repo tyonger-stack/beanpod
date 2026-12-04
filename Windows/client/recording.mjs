@@ -69,8 +69,8 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
   }
   function enqueueLive(session, bytes, start, committed = true) {
     if (session.liveEnabled === false || !api.liveTranscribe) return;
-    session.captionEpoch = (session.captionEpoch || 0) + 1;
-    const job = { bytes, start, asrPrepared: session.recorder?.asrPrepared === true, boundary: session.captionBoundary || 0, committed: committed !== false, epoch: session.captionEpoch };
+    const job = { bytes, start, asrPrepared: session.recorder?.asrPrepared === true, boundary: session.captionBoundary || 0, committed: committed !== false, phrase: session.captionPhrase || 0 };
+    if (job.committed) session.captionPhrase = job.phrase + 1;
     const queue = session.captionQueue ||= [];
     if (!job.committed && queue.length && !queue[queue.length - 1].committed) queue[queue.length - 1] = job;
     else queue.push(job);
@@ -83,13 +83,13 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
     session.note = '正在实时转写…';
     void api.liveTranscribe(job.bytes, false, job.asrPrepared === true).then(result => {
       if (!active(session.phase)) return;
-      if (!job.committed && job.epoch !== session.captionEpoch) return;
+      if (!job.committed && job.phrase !== (session.captionPhrase || 0)) return;
       if (job.committed) {
         session.provisional = null;
         appendTranscript(session, result, job.start, job.boundary);
       } else {
         const text = captionText(result);
-        session.provisional = text ? { start: job.start, text, boundary: job.boundary } : null;
+        if (text) session.provisional = { start: job.start, text, boundary: job.boundary };
         render();
       }
     }).catch(error => {
@@ -287,8 +287,9 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
       }
       session.levels = session.levels.slice(-512); render();
       const queue = session.captionQueue ||= [];
-      session.captionEpoch = (session.captionEpoch || 0) + 1;
-      queue.push({ bytes: encodeWav([pcm], decoded.sampleRate), start: message.start, committed: true, epoch: session.captionEpoch });
+      const phrase = session.captionPhrase || 0;
+      session.captionPhrase = phrase + 1;
+      queue.push({ bytes: encodeWav([pcm], decoded.sampleRate), start: message.start, committed: true, phrase });
       pumpLive(session);
     })().catch(error => { if (remote === session) { session.note = '实时转写失败：' + error.message; render(); } });
   });

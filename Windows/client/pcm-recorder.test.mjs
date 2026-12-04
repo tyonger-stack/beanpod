@@ -22,7 +22,17 @@ test('first caption leaves after half a second and the next waits for 0.6 second
   target.addSamples(new Float32Array(9600).fill(0.2));
   assert.equal(clips.length, 2);
   assert.equal(clips[1].committed, false);
+  assert.equal(clips[1].start, 0);
   assert.equal(clips[1].bytes, 44 + (8000 + 4000 + 9600) * 2);
+});
+
+test('a provisional caption keeps the phrase from its start so the line can grow', () => {
+  const { target, clips } = recorder();
+  target.addSamples(new Float32Array(16000 * 5).fill(0.2));
+  const preview = clips.at(-1);
+  assert.equal(preview.committed, false);
+  assert.equal(preview.start, 0);
+  assert.equal(preview.bytes, 44 + 16000 * 5 * 2);
 });
 
 test('a pause commits the phrase and keeps the audio that follows it provisional', () => {
