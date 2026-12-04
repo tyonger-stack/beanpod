@@ -248,10 +248,11 @@ struct NotchView: View {
             return CGSize(width: max(320, n.width + 184), height: n.height + 102)
         }
         if panel.expanded {
+            // 展开态也贴着刘海宽；高度只是首帧估值，panelBody 会用实测内容高度校正
             var h = n.height + 92
             if panel.clip != nil { h += 66 }
             if job != nil { h += 40 }
-            return CGSize(width: max(360, n.width + 170), height: h)
+            return CGSize(width: panel.hasNotch ? n.width : max(360, n.width + 170), height: h)
         }
         if store.recState != .idle { return CGSize(width: n.width + 2 * 92, height: n.height) }
         return panel.hasNotch ? n : CGSize(width: 96, height: n.height)
@@ -277,7 +278,16 @@ struct NotchView: View {
                 .contentShape(Rectangle())
                 .onTapGesture { panel.pin() }
             if panel.expanded {
-                expandedContent.frame(width: size.width).transition(.opacity)
+                expandedContent
+                    .frame(width: size.width)
+                    .background(GeometryReader { geo in
+                        Color.clear.preference(key: NotchContentHeight.self, value: geo.size.height)
+                    })
+                    .onPreferenceChange(NotchContentHeight.self) { height in
+                        guard height > 0 else { return }
+                        panel.resize(CGSize(width: size.width, height: height))
+                    }
+                    .transition(.opacity)
             } else if store.recState != .idle {
                 ears.frame(width: size.width, height: size.height)
             } else if !panel.hasNotch {
@@ -301,37 +311,41 @@ struct NotchView: View {
             if let clip = panel.clip { clipCard(clip) }
             if let job { progress(job) }
         }
-        .padding(.horizontal, 16).padding(.bottom, 14)
+        .padding(.horizontal, 12).padding(.bottom, 14)
     }
 
     private var header: some View {
         HStack(spacing: 8) {
             DevicePhotoView().frame(width: 30, height: 30).accessibilityHidden(true)
-            if store.xiaomiRecording {
-                Text(store.sourceName).font(.system(size: 12)).foregroundStyle(.white.opacity(0.6))
-            } else if store.link == .ready {
-                Text(store.displayDeviceName).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
-                Circle().fill(Theme.ok).frame(width: 6, height: 6).padding(.leading, 2)
-                Text(store.info.map { String(localized: "已连接 · 电量 \($0.micBattery)%") } ?? String(localized: "已连接"))
-                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.6))
-            } else {
-                Text(store.recordingOnMac ? "正在用这台 Mac 录" : "密盒没连上 · 可以用这台 Mac 录")
-                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.6))
+            VStack(alignment: .leading, spacing: 2) {
+                if store.xiaomiRecording {
+                    Text(store.sourceName).font(.system(size: 12)).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                } else if store.link == .ready {
+                    Text(store.displayDeviceName).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                    HStack(spacing: 4) {
+                        Circle().fill(Theme.ok).frame(width: 6, height: 6)
+                        Text(store.info.map { String(localized: "已连接 · 电量 \($0.micBattery)%") } ?? String(localized: "已连接"))
+                            .font(.system(size: 12)).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                    }
+                } else {
+                    Text(store.recordingOnMac ? "正在用这台 Mac 录" : "密盒没连上 · 可以用这台 Mac 录")
+                        .font(.system(size: 12)).foregroundStyle(.white.opacity(0.6)).lineLimit(2)
+                }
             }
             Spacer(minLength: 0)
         }
     }
 
-    /// 一行两个一样高的按钮：主操作玫瑰红，次要操作灰。录音中左边换成计时。
+    /// 面板只有刘海那么宽，按钮和文字都竖着排。主操作玫瑰红，次要操作灰；录音中上面一行是计时。
     @ViewBuilder
     private var controls: some View {
         switch store.recState {
         case .idle:
-            HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 if store.link == .ready {
-                    pill(String(localized: "用密盒录"), primary: true) { Circle().fill(.white).frame(width: 7, height: 7) } action: { store.startRecording() }
+                    pill(String(localized: "用密盒录"), primary: true, fill: true) { Circle().fill(.white).frame(width: 7, height: 7) } action: { store.startRecording() }
                 }
-                pill(String(localized: "用 Mac 录"), primary: store.link != .ready) {
+                pill(String(localized: "用 Mac 录"), primary: store.link != .ready, fill: true) {
                     Image(systemName: "laptopcomputer").font(.system(size: 10, weight: .semibold))
                 } action: { store.startMacRecording(withSystem ? .both : .mic) }
                 // 用 Mac 录时要不要连电脑里的声音一起录（线上会议、视频）；勾选记住
@@ -340,30 +354,32 @@ struct NotchView: View {
                         Image(systemName: withSystem ? "checkmark.square.fill" : "square")
                             .font(.system(size: 13)).foregroundStyle(withSystem ? rose : .white.opacity(0.45))
                         Text("含电脑声音").font(.system(size: 12)).foregroundStyle(.white.opacity(0.7)).fixedSize()
+                        Spacer(minLength: 0)
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("勾上：麦克风和电脑里播放的声音一起录，适合线上会议、语音通话")
-                Spacer(minLength: 0)
             }
         case .recording, .paused:
             let paused = store.recState == .paused
-            HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 7) {
                     Circle().fill(paused ? .white.opacity(0.4) : rose).frame(width: 7, height: 7)
                     timer.font(.system(size: 16, weight: .semibold, design: .rounded))
                         .foregroundStyle(.white.opacity(paused ? 0.6 : 1))
+                    Spacer(minLength: 0)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if !store.xiaomiRecording {
-                    pill(paused ? String(localized: "继续") : String(localized: "暂停"), primary: false) {
-                        Image(systemName: paused ? "play.fill" : "pause.fill").font(.system(size: 9, weight: .bold))
-                    } action: { paused ? store.resumeRecording() : store.pauseRecording() }
+                HStack(spacing: 8) {
+                    if !store.xiaomiRecording {
+                        pill(paused ? String(localized: "继续") : String(localized: "暂停"), primary: false, fill: true) {
+                            Image(systemName: paused ? "play.fill" : "pause.fill").font(.system(size: 9, weight: .bold))
+                        } action: { paused ? store.resumeRecording() : store.pauseRecording() }
+                    }
+                    pill(String(localized: "结束"), primary: true, fill: true) {
+                        RoundedRectangle(cornerRadius: 1.5).fill(.white).frame(width: 7, height: 7)
+                    } action: { store.finishRecording() }
                 }
-                pill(String(localized: "结束"), primary: true) {
-                    RoundedRectangle(cornerRadius: 1.5).fill(.white).frame(width: 7, height: 7)
-                } action: { store.finishRecording() }
             }
         }
     }
@@ -371,16 +387,18 @@ struct NotchView: View {
     /// 用 Mac 录时连电脑声音一起录（只录电脑声音的也算勾上）
     private var withSystem: Bool { store.macSource != .mic }
 
-    private func pill<Icon: View>(_ title: String, primary: Bool, width: CGFloat? = nil,
+    private func pill<Icon: View>(_ title: String, primary: Bool, fill: Bool = false,
                                   @ViewBuilder icon: () -> Icon, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
                 icon()
                 Text(title).font(.system(size: 12.5, weight: .semibold)).lineLimit(1).fixedSize()
+                if fill { Spacer(minLength: 0) }
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 12)
-            .frame(width: width, height: 30)
+            .frame(height: 30)
+            .frame(maxWidth: fill ? .infinity : nil)
             .background(primary ? AnyShapeStyle(rose) : AnyShapeStyle(.white.opacity(0.12)), in: .capsule)
             .contentShape(.capsule)
         }
@@ -388,20 +406,20 @@ struct NotchView: View {
     }
 
     private func clipCard(_ clip: NotchPanel.Clip) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: "play.fill").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
-                .frame(width: 30, height: 30).background(rose, in: .rect(cornerRadius: 8))
-            VStack(alignment: .leading, spacing: 3) {
-                Text("剪贴板里有一条\(clip.platform)链接").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
-                Text(clip.title.isEmpty
-                     ? clip.url.replacingOccurrences(of: #"^https?://(www\.)?"#, with: "", options: .regularExpression)
-                     : clip.title + (clip.author.isEmpty ? "" : " · @\(clip.author)"))
-                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.55)).lineLimit(1).truncationMode(.middle)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Image(systemName: "play.fill").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
+                    .frame(width: 30, height: 30).background(rose, in: .rect(cornerRadius: 8))
+                Text("剪贴板里有一条\(clip.platform)链接").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(2)
             }
-            Spacer(minLength: 8)
+            Text(clip.title.isEmpty
+                 ? clip.url.replacingOccurrences(of: #"^https?://(www\.)?"#, with: "", options: .regularExpression)
+                 : clip.title + (clip.author.isEmpty ? "" : " · @\(clip.author)"))
+                .font(.system(size: 12)).foregroundStyle(.white.opacity(0.55)).lineLimit(1).truncationMode(.middle)
             Button { panel.importClip() } label: {
                 Text("导入").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
-                    .padding(.horizontal, 14).padding(.vertical, 6).background(rose, in: .capsule)
+                    .frame(maxWidth: .infinity, minHeight: 30)
+                    .background(rose, in: .capsule)
             }
             .buttonStyle(NotchPress())
         }
@@ -418,7 +436,7 @@ struct NotchView: View {
                 }
             }
             .frame(height: 5)
-            Text(progressLine(job)).font(.system(size: 12)).foregroundStyle(.white.opacity(0.6)).lineLimit(1).truncationMode(.tail)
+            Text(progressLine(job)).font(.system(size: 12)).foregroundStyle(.white.opacity(0.6)).lineLimit(2).truncationMode(.tail)
         }
         .animation(.easeOut(duration: 0.25), value: job.progress)
     }
@@ -486,4 +504,10 @@ private struct NotchPress: ButtonStyle {
             .scaleEffect(configuration.isPressed ? 0.95 : 1)
             .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
     }
+}
+
+/// 展开内容的实测高度：窗口高度跟着内容走，文字换行或换了语言都不会被裁掉。
+private struct NotchContentHeight: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
