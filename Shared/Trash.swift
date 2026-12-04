@@ -48,6 +48,9 @@ extension BeanStore {
     func moveToTrash(_ id: UInt32) -> UUID? {
         guard let i = recordings.firstIndex(where: { $0.id == id }), recordings[i].downloaded else { return nil }
         if playingID == id { stop() }
+        #if os(macOS)
+        speakerFollowUpTasks[id]?.cancel()
+        #endif
         let fm = FileManager.default
         let sub = "\(id)-\(Int(Date.now.timeIntervalSince1970))-\(UUID().uuidString.prefix(4))"
         let dest = trashFolder.appendingPathComponent(sub, isDirectory: true)

@@ -20,7 +20,7 @@ actor QwenASR {
     func stop() {}
     func warmUp(serverPath: String, selection: AppSettings.LocalASRModel = .qwen) async {}
     func transcribe(samples: [Float], serverPath: String, selection: AppSettings.LocalASRModel = .qwen) async throws -> String { throw ASRError.noModel }
-    func transcribe(_ url: URL, serverPath: String, selection: AppSettings.LocalASRModel = .qwen, progress: @Sendable @escaping (Double) -> Void) async throws -> [Segment] { throw ASRError.noModel }
+    func transcribe(_ url: URL, serverPath: String, selection: AppSettings.LocalASRModel = .qwen, progress: @Sendable @escaping (Double) -> Void, fromSeconds: Double = 0, onSegments: (@Sendable ([Segment]) async -> Void)? = nil) async throws -> [Segment] { throw ASRError.noModel }
 }
 
 /// 本机分析模型（Mac 上可选 Qwen3‑4B 或 Gemma 4 E2B BF16）。手机上没有。

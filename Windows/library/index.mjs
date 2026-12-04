@@ -19,7 +19,30 @@ export function correctionOptions(value) {
 const epoch = Date.UTC(2001, 0, 1);
 const queues = new Map();
 const extensions = new Set(['.wav', '.ogg', '.mp3', '.m4a', '.aac', '.flac', '.webm', '.mp4']);
-const editable = new Set(['title', 'titleEdited', 'transcript', 'summary', 'sections', 'todos', 'tags', 'people', 'analyzedBy', 'transcribedBy', 'starred', 'duration', 'segments', 'speakers', 'marks', 'notes', 'translation', 'study', 'studyMode', 'scene', 'sceneLocked', 'source', 'sourceURL', 'platform']);
+const editable = new Set(['title', 'titleEdited', 'transcript', 'summary', 'sections', 'todos', 'tags', 'people', 'analyzedBy', 'transcribedBy', 'starred', 'duration', 'segments', 'speakers', 'marks', 'notes', 'translation', 'study', 'studyMode', 'scene', 'sceneLocked', 'source', 'sourceURL', 'platform', 'transcriptPartial', 'transcriptRun']);
+
+const retryableRename = new Set(['EPERM', 'EACCES', 'EBUSY']);
+
+// Windows 上杀毒软件或目录监听会短暂锁住目标文件，覆盖式改名会报 EPERM。多试几次，避免写到一半就失败。
+export async function replaceFile(temporary, target, options = {}) {
+  const rename = options.rename ?? ((from, to) => fs.rename(from, to));
+  const wait = options.wait ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
+  const attempts = options.attempts ?? 12;
+  let last;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      await rename(temporary, target);
+      return;
+    } catch (error) {
+      last = error;
+      // 有的系统在改名已经完成后仍返回 EPERM。临时文件不在了就说明已经换上去了。
+      if (retryableRename.has(error?.code) && !(await fs.stat(temporary).catch(() => null))) return;
+      if (!retryableRename.has(error?.code) || attempt === attempts - 1) break;
+      await wait(40 * (attempt + 1));
+    }
+  }
+  throw last;
+}
 
 export function swiftDateToISO(value) {
   return value == null ? null : new Date(epoch + value * 1000).toISOString();
@@ -144,7 +167,7 @@ export class RecordingLibrary {
         try { await handle.writeFile(JSON.stringify(records, null, 2) + '\n'); await handle.sync(); }
         finally { await handle.close(); }
         beforeCommit?.();
-        await fs.rename(temporary, path.join(root, 'library.json'));
+        await replaceFile(temporary, path.join(root, 'library.json'));
       } finally { await fs.rm(temporary, { force: true }); }
       return result;
     });
@@ -169,9 +192,10 @@ export class RecordingLibrary {
     for (const key of ['summary', 'analyzedBy', 'transcribedBy', 'notes', 'source', 'sourceURL', 'platform']) {
       if (key in copy && typeof copy[key] !== 'string') throw new Error(`${key} must be text`);
     }
-    for (const key of ['titleEdited', 'starred', 'studyMode', 'sceneLocked']) {
+    for (const key of ['titleEdited', 'starred', 'studyMode', 'sceneLocked', 'transcriptPartial']) {
       if (key in copy && typeof copy[key] !== 'boolean') throw new Error(`${key} must be boolean`);
     }
+    if ('transcriptRun' in copy && copy.transcriptRun != null && !['open', 'paused', 'failed'].includes(copy.transcriptRun)) throw new Error('Invalid transcript run');
     for (const key of ['tags', 'people', 'speakers']) {
       if (key in copy && (!Array.isArray(copy[key]) || !copy[key].every(item => typeof item === 'string'))) throw new Error(`${key} must be a list of text`);
     }
@@ -201,7 +225,16 @@ export class RecordingLibrary {
       const changedText = 'transcript' in copy && copy.transcript !== (record.transcript ?? '');
       const changedSegments = 'segments' in copy && JSON.stringify(segmentSource(copy.segments)) !== JSON.stringify(segmentSource(record.segments));
       if (changedText || changedSegments) { delete record.translation; delete record.study; }
+      const partial = copy.transcriptPartial;
+      const hasRun = Object.hasOwn(copy, 'transcriptRun');
+      const run = copy.transcriptRun;
+      delete copy.transcriptPartial;
+      delete copy.transcriptRun;
       Object.assign(record, copy);
+      if (partial === true) record.transcriptPartial = true;
+      else if (partial === false || changedText || changedSegments) delete record.transcriptPartial;
+      if (run === 'open' || run === 'paused' || run === 'failed') record.transcriptRun = run;
+      else if (hasRun) delete record.transcriptRun;
       return record;
     }, { beforeCommit });
   }

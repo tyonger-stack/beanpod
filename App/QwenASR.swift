@@ -238,11 +238,14 @@ actor QwenASR {
         return parts.joined()
     }
 
-    func transcribe(_ url: URL, serverPath: String, selection: AppSettings.LocalASRModel = .qwen, diarize: Bool = false, progress: @Sendable @escaping (Double) -> Void) async throws -> [Segment] {
+    func transcribe(_ url: URL, serverPath: String, selection: AppSettings.LocalASRModel = .qwen, diarize: Bool = false, progress: @Sendable @escaping (Double) -> Void, fromSeconds: Double = 0, onSegments: (@Sendable ([Segment]) async -> Void)? = nil) async throws -> [Segment] {
         try await acquire()
         defer { release() }
         let backend = try await prepare(serverPath: serverPath, selection: selection)
         let samples = try Self.loadMono16k(url)
+        if diarize && selection == .qwen && Double(samples.count) / 16000 > 600 {
+            return try await transcribeLong(samples, backend: backend, progress: progress, fromSeconds: fromSeconds, onSegments: onSegments)
+        }
         if diarize && selection == .qwen {
             let windows = try await SpeakerDiarization.windows(wav: Self.wav(samples), duration: Double(samples.count) / 16000)
             var out: [Segment] = []
@@ -284,8 +287,37 @@ actor QwenASR {
             let piece = Array(samples[c])
             // 几乎没有声音的片段直接跳过，模型在静音上容易凭空编字
             guard BeanStore.hasSpeech(piece) else { continue }
+            if Double(c.upperBound) / 16000 <= fromSeconds + 0.05 { continue }
             let text = try await recognize(Self.wav(piece), with: backend)
-            if !text.isEmpty, !BeanStore.isFiller(text) { out.append(Segment(start: Double(c.lowerBound) / 16000, text: text)) }
+            if !text.isEmpty, !BeanStore.isFiller(text) {
+                out.append(Segment(start: Double(c.lowerBound) / 16000, text: text))
+                await onSegments?(out)
+            }
+        }
+        progress(1)
+        return out
+    }
+
+    /// 长录音先按句子写出文字。说话人由整段一次聚类在后台补上，避免 10 分钟边界把同一个人拆成两个编号。
+    private func transcribeLong(_ samples: [Float], backend: Backend, progress: @Sendable (Double) -> Void, fromSeconds: Double, onSegments: (@Sendable ([Segment]) async -> Void)?) async throws -> [Segment] {
+        let rate = 16000
+        var out: [Segment] = []
+        let chunks = Self.sentenceChunks(samples)
+        for (i, c) in chunks.enumerated() {
+            try Task.checkCancellation()
+            progress(Double(i) / Double(max(chunks.count, 1)))
+            if Double(c.upperBound) / Double(rate) <= fromSeconds + 0.05 { continue }
+            let piece = Array(samples[c])
+            guard BeanStore.hasSpeech(piece) else { continue }
+            let text = try await recognize(Self.wav(piece), with: backend)
+            if !text.isEmpty, !BeanStore.isFiller(text) {
+                out.append(Segment(start: Double(c.lowerBound) / Double(rate), text: text))
+                await onSegments?(out)
+            }
+        }
+        if out.isEmpty {
+            if fromSeconds > 0 { progress(1); return [] }
+            throw SpeakerDiarization.Failure.invalidOutput
         }
         progress(1)
         return out

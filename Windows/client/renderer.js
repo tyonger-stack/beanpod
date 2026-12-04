@@ -4,6 +4,7 @@ import { installWiFiControls } from './wifi-controls.mjs';
 import { installGetSeed } from './getseed.mjs';
 import { installXiaomiControls } from './xiaomi-controls.mjs';
 import { installLibraryView, materialPlatform, recordingDate, scenes } from './library-view.mjs';
+import { transcriptMark, transcriptRunOf } from './transcript-run.mjs';
 import { sceneSymbol, spokenDuration } from './dashboard-stats.mjs';
 import { appendInlineMarkdown, formatRecordingMarkdown } from './recording-markdown.mjs';
 import { installRecording } from './recording.mjs';
@@ -11,7 +12,7 @@ import { symbol } from './symbols.mjs';
 import { WebBluetoothBridge } from './bridge/renderer.mjs';
 const api = window.beanpod;
 const $ = id => document.getElementById(id);
-const state = { detail: 'transcript', trashBusy: false, route: { kind: 'all' }, projects: [], tags: [], organizationBusy: false, projectDialog: null, quick: 'all', starBusy: false, todoBusy: false, saving: false, editRevision: 0, cloudBusy: false, items: [], selected: null, dirty: false, filter: 'all' };
+const state = { detail: 'transcript', trashBusy: false, route: { kind: 'all' }, projects: [], tags: [], organizationBusy: false, projectDialog: null, quick: 'all', starBusy: false, todoBusy: false, saving: false, editRevision: 0, cloudBusy: false, transcribingId: null, speakerPhase: '', items: [], selected: null, dirty: false, filter: 'all' };
 
 for (const element of document.querySelectorAll('[data-symbol]')) element.innerHTML = symbol(element.dataset.symbol);
 function status(message) { $('status').textContent = message; }
@@ -60,6 +61,14 @@ function drawRecordMetadata(item) {
   ].filter(Boolean).join(' · ');
   details.textContent = caption ? '· ' + caption : '';
   target.append(details);
+  const mark = transcriptMark(item, state.transcribingId === item.id);
+  if (mark) target.append(badge(symbol('waveform'), mark));
+  if (transcriptRunOf(item) && item.summary) {
+    const note = document.createElement('span');
+    note.className = 'record-meta-date';
+    note.textContent = '这份纪要是按未完成的文字稿整理的。';
+    target.append(note);
+  }
 }
 
 function drawList() {
@@ -112,6 +121,8 @@ function drawList() {
       meta.textContent = [date && dateText(date, { hour: '2-digit', minute: '2-digit' }),
         !item.textOnly && length, scenes[item.scene]].filter(Boolean).join(' · ');
       details.append(origin, meta);
+      const mark = transcriptMark(item, state.transcribingId === item.id);
+      if (mark) { const tag = document.createElement('span'); tag.className = 'row-tag'; tag.textContent = mark; details.append(tag); }
       for (const value of (item.tags || []).slice(0, 2)) {
         const tag = document.createElement('span'); tag.className = 'row-tag'; tag.textContent = value; details.append(tag);
       }
@@ -446,30 +457,57 @@ function drawAnalysis(item) {
   if (item.todos?.length) { const h = document.createElement('h3'); h.textContent = '待办'; const ul = document.createElement('ul'); for (const todo of item.todos) { const li = document.createElement('li'); li.className = 'summary-todo'; const text = document.createElement('span'); text.textContent = `${todo.done ? '已完成' : '待完成'} · ${todo.text}`; li.append(todoControl(item.id, todo), text); ul.append(li); } const card = document.createElement('section'); card.className = 'analysis-card'; card.append(h, ul); target.append(card); }
   drawRewrites(item); detailTab(state.detail);
 }
-async function cloudAction(kind, numSpeakers) {
+async function cloudAction(kind, numSpeakers, cloudOptions) {
   if (state.cloudBusy) return;
   if (state.dirty || state.saving || state.trashBusy) { status('请先保存更改，再处理录音。'); return; }
   const id = state.selected.id; const revision = state.editRevision;
   state.cloudBusy = true; $('transcribe').disabled = true; $('analyze').disabled = true; $('rewrite-run').disabled = true; $('cloud-cancel').hidden = false;
   $('rewrite-cancel').hidden = kind !== 'rewrite';
-  status(kind === 'speakerRelabel' ? '正在本机重新区分说话人…' : kind === 'transcribe' ? '正在发送音频并转写…' : kind === 'rewrite' ? '正在改写…' : '正在发送正文并整理…');
+  state.transcribingId = kind === 'transcribe' ? id : state.transcribingId;
+  state.speakerPhase = '';
+  drawList();
+  status(kind === 'speakerRelabel' ? '正在本机重新区分说话人…' : kind === 'transcribe' ? '正在转写…' : kind === 'rewrite' ? '正在改写…' : '正在发送正文并整理…');
   try {
     const token = kind === 'speakerRelabel' ? await api.runSpeakerRelabel(id, numSpeakers)
-      : await api.runCloud(id, kind, kind === 'rewrite' ? { mode: $('rewrite-mode').value, extra: $('rewrite-extra').value } : undefined);
+      : await api.runCloud(id, kind, kind === 'rewrite' ? { mode: $('rewrite-mode').value, extra: $('rewrite-extra').value } : kind === 'transcribe' ? cloudOptions : undefined);
     if (state.selected?.id !== id || state.editRevision !== revision || state.dirty) { await api.cancelCloud(); status('资料已切换或正文已修改，返回结果已丢弃。'); return; }
     const saved = await api.applyCloud(token);
     const unchanged = state.selected?.id === id && state.editRevision === revision && !state.dirty;
     if (unchanged) applySelectedUpdate(saved);
     await refresh();
-    status(!unchanged ? '结果已保存，之后的编辑仍未保存。' : kind === 'speakerRelabel' ? '说话人标记已更新。' : kind === 'transcribe' ? '转写已保存。' : kind === 'rewrite' ? '改写已保存。' : '整理结果已保存。');
-  } finally { state.cloudBusy = false; $('transcribe').disabled = !state.selected?.audioAvailable; $('analyze').disabled = false; $('rewrite-run').disabled = false; $('cloud-cancel').hidden = $('rewrite-cancel').hidden = true; }
+    if (!(kind === 'transcribe' && (state.speakerPhase === 'diarizing' || state.speakerPhase === 'speakers' || state.speakerPhase === 'speakers-queued'))) {
+      status(!unchanged ? '结果已保存，之后的编辑仍未保存。' : kind === 'speakerRelabel' ? '说话人标记已更新。' : kind === 'transcribe' ? '转写已完成。' : kind === 'rewrite' ? '改写已保存。' : '整理结果已保存。');
+    }
+  } finally { state.cloudBusy = false; if (kind === 'transcribe') state.transcribingId = null; drawList(); $('transcribe').disabled = !state.selected?.audioAvailable; $('analyze').disabled = false; $('rewrite-run').disabled = false; $('cloud-cancel').hidden = $('rewrite-cancel').hidden = true; }
 }
-$('transcribe').onclick = () => action(() => cloudAction('transcribe'));
+api.onTranscriptProgress?.(update => {
+  const current = state.items.find(item => item.id === update.id);
+  if (current && update.transcript) Object.assign(current, { transcript: update.transcript, segments: update.segments, speakers: update.speakers, transcribedBy: update.transcribedBy, transcriptRun: update.transcriptRun || (update.phase === 'transcribed' ? undefined : current.transcriptRun), transcriptPartial: false });
+  if (update.phase === 'partial') state.transcribingId = update.id;
+  if (update.phase === 'transcribed') state.transcribingId = null;
+  if (update.phase === 'diarizing' || update.phase === 'speakers' || update.phase === 'speakers-queued' || update.phase === 'speakers-failed') state.speakerPhase = update.phase;
+  drawList();
+  if (state.selected?.id === update.id && !state.dirty && !state.saving && update.transcript) applySelectedUpdate({ ...state.selected, transcript: update.transcript, segments: update.segments, speakers: update.speakers, transcribedBy: update.transcribedBy, transcriptRun: update.transcriptRun, transcriptPartial: false });
+  document.dispatchEvent(new CustomEvent('beanpod-transcript-mark'));
+  if (update.phase === 'partial') status(`正在转写，已保存 ${update.segments.length} 句…`);
+  if (update.phase === 'transcribed') status('转写已完成。');
+  if (update.phase === 'speakers-queued') status('文字稿已保存，说话人区分在后台排队，前一条做完就开始。');
+  if (update.phase === 'diarizing') status('文字稿已保存，正在后台区分说话人…');
+  if (update.phase === 'speakers') status('说话人已标好。');
+  if (update.phase === 'speakers-failed') status('文字稿已保存。说话人区分未完成，可以稍后重试。');
+});
+document.addEventListener('beanpod-transcript-mark', () => drawList());
+$('transcribe').onclick = () => action(() => {
+  const restart = $('transcribe').dataset.restart === '1';
+  delete $('transcribe').dataset.restart;
+  return cloudAction('transcribe', undefined, restart ? { restart: true } : transcriptRunOf(state.selected) ? { resume: true } : undefined);
+});
 const cloudRetranscribe=document.createElement('button');cloudRetranscribe.id='cloud-retranscribe';cloudRetranscribe.textContent='用云端重新转写…';
 cloudRetranscribe.onclick=()=>{if(state.selected?.audioAvailable && window.confirm('将这条音频发送到已配置的云端转写服务？'))void action(()=>cloudAction('transcribeCloud'));};
 $('transcribe').after(cloudRetranscribe);
 $('analyze').onclick = () => action(() => cloudAction('analyze'));
-$('rewrite-cancel').onclick = $('cloud-cancel').onclick = () => action(async () => { await api.cancelCloud(); status('请求已取消。'); });
+$('rewrite-cancel').onclick = () => action(async () => { await api.cancelCloud(); status('请求已取消。'); });
+$('cloud-cancel').onclick = () => action(async () => { await api.cancelCloud(true); status('转写已暂停。再次打开会停在这里，可以点继续转写。'); });
 
 const device = { recordingState: 'unknown', error: '', connected: false, busy: false, selecting: false, files: [], filesLoaded: false, activeFileID: 0 };
 const recording = installRecording({

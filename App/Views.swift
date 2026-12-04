@@ -1435,6 +1435,7 @@ struct RecordingRow: View {
         // 文字笔记的来源胶囊已经写了「文字」，不再重复
         if !recording.textOnly { parts.append(clock(recording.duration)) }
         else if recording.recordedOn != .note { parts.append(String(localized: "文字")) }
+        if let mark = recording.transcriptStatus(active: store.stages[recording.id] != nil) { parts.append(mark) }
         if let scene = recording.scene { parts.append(scene.name) }
         else if !recording.downloaded { parts.append(String(localized: "还在密盒里")) }
         else if recording.transcript == nil { parts.append(String(localized: "还没转成文字")) }
@@ -1588,6 +1589,9 @@ struct RecordingDetail: View {
                     PaneSwitch(selection: $tab, titles: [String(localized: "纪要"), String(localized: "文字稿"), String(localized: "改写")])
                 }
             }
+            if recording.downloaded, recording.transcriptRunState != nil, recording.summary != nil {
+                Text("这份纪要是按未完成的文字稿整理的。").font(.system(size: 12)).foregroundStyle(Theme.warm600)
+            }
             if recording.downloaded { TagBar(recording: recording) }
         }
         .padding(24)
@@ -1622,7 +1626,12 @@ struct RecordingDetail: View {
                     Menu("移到项目") { ProjectMenuItems(ids: [recording.id]) }
                     Divider()
                     Button("重新整理纪要") { store.process(recording.id) }.disabled(recording.transcript == nil)
-                    Button("重新转写") { store.process(recording.id, retranscribe: true) }.disabled(recording.textOnly)
+                    if recording.transcriptRunState != nil {
+                        Button("继续转写") { store.continueTranscript(recording.id) }.disabled(recording.textOnly || store.stages[recording.id] != nil)
+                        Button("从头重新转写") { store.restartTranscript(recording.id) }.disabled(recording.textOnly || store.stages[recording.id] != nil)
+                    } else {
+                        Button("重新转写") { store.process(recording.id, retranscribe: true) }.disabled(recording.textOnly)
+                    }
                     Button("重新区分说话人…") { showSpeakerRelabel = true }
                         .disabled(!store.canRelabelSpeakers(recording))
                     Button(store.settings.asrConfig == nil ? "交给云端重转（先在设置里配好云端转写）" : "交给云端重转") {
@@ -1666,6 +1675,7 @@ struct RecordingDetail: View {
             parts.append(thisYear ? d.formatted(.dateTime.month().day().hour().minute()) : d.formatted(.dateTime.year().month().day().hour().minute()))
         }
         if !recording.textOnly { parts.append(spokenDuration(recording.duration)) }
+        if let mark = recording.transcriptStatus(active: store.stages[recording.id] != nil) { parts.append(mark) }
         return "•  " + parts.joined(separator: "  •  ")
     }
 

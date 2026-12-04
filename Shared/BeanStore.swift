@@ -306,10 +306,14 @@ final class BeanStore {
     @ObservationIgnored var workQueue: [UInt32] = []
     /// 要重新转写的录音：旧文字稿留到新的转出来为止
     @ObservationIgnored var retranscribing: Set<UInt32> = []
+    /// 接着转：从最后一句的开始时间重识，前面的句子保留。
+    @ObservationIgnored var resumeIDs: Set<UInt32> = []
     @ObservationIgnored var speakerDiarizationSources: [UInt32: Recording] = [:]
     #if os(macOS)
     var speakerRelabelJobs: [UInt32: SpeakerRelabel.Job] = [:]
     @ObservationIgnored var speakerRelabelTasks: [UInt32: Task<Void, Never>] = [:]
+    @ObservationIgnored var speakerFollowUpTasks: [UInt32: Task<Void, Never>] = [:]
+    @ObservationIgnored var speakerFollowUpTokens: [UInt32: UUID] = [:]
     #endif
     /// 这几条重新转写时走云端（录音页「交给云端重转」），不管平时用哪个引擎。
     @ObservationIgnored var viaCloud: Set<UInt32> = []
@@ -354,6 +358,7 @@ final class BeanStore {
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
             if self?.settings.autoProcess == true { self?.upgradeRoughNotes() }
+            self?.resumeOpenTranscripts()
         }
         // 最近删除：到期的彻底删掉。启动时一次，之后每 6 小时一次
         Task { [weak self] in

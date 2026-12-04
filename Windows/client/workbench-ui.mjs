@@ -1,4 +1,5 @@
 import { symbol } from "./symbols.mjs";
+import { transcriptRunOf } from "./transcript-run.mjs";
 import { installIntegrationUI } from "./integration-ui.mjs";
 import { installDictationUI } from "./dictation-ui.mjs";
 import { installDictationHistory } from "./dictation-history.mjs";
@@ -552,24 +553,30 @@ async function drain() {
         continue;
       }
       if (ui.state.selected?.id === id && (ui.state.saving || ui.state.dirty)) {
-        failures.set(id,"资料正在编辑，保存后可以重试。");
-        ui.status("资料正在编辑，可在保存后点转写或整理。");
+        const editing = await api.get(id).catch(() => null);
+        if (transcriptRunOf(editing) !== "open") {
+          failures.set(id,"资料正在编辑，保存后可以重试。");
+          ui.status("资料正在编辑，可在保存后点转写或整理。");
+        }
         continue;
       }
       ui.state.cloudBusy=true;
       try {
         const record = await api.get(id);
         if(!record.transcript?.trim() && !record.audioAvailable)throw new Error("资料缺少可读取的音频或文字稿。");
+        const run = transcriptRunOf(record);
         const tasks = [];
-        if (!record.transcript?.trim() && record.audioAvailable)
+        if ((!record.transcript?.trim() || run) && record.audioAvailable)
           tasks.push("transcribe");
-        if ((tasks.length || record.transcript?.trim()) && !record.summary)
+        if (!run && (tasks.length || record.transcript?.trim()) && !record.summary)
           tasks.push("analyze");
+        else if (run && !record.summary) tasks.push("analyze");
         for (const task of tasks) {
           active.phase=task;
           notifyQueue();
-          ui.status(task === "transcribe" ? "正在自动转写…" : "正在自动整理…");
-          const token = await api.runCloud(id, task);
+          if (task === "transcribe") { ui.state.transcribingId = id; document.dispatchEvent(new CustomEvent("beanpod-transcript-mark")); }
+          ui.status(task === "transcribe" ? "正在转写…" : "正在自动整理…");
+          const token = await api.runCloud(id, task, task === "transcribe" && run ? { resume: true } : undefined);
           if (
             ui.state.selected?.id === id &&
             (ui.state.saving || ui.state.dirty)
@@ -840,6 +847,15 @@ installIntegrationUI(ui, work);
 installDictationUI(ui, work, api);
 const openDictationHistory = installDictationHistory(ui, work);
 void readInbox().catch(e=>ui.status(e.message));
+async function resumeOpenTranscripts() {
+  const items = await api.list();
+  for (const item of items) {
+    if (transcriptRunOf(item) !== "open" || !item.audioAvailable || item.textOnly) continue;
+    if (ui.state.selected?.id === item.id && (ui.state.dirty || ui.state.saving)) continue;
+    queue(item.id);
+  }
+}
+void resumeOpenTranscripts().catch(e=>ui.status(e.message));
 Promise.all([invoke("prefs"), api.list()])
   .then(([options, items]) => {
     if (

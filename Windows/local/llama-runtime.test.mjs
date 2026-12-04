@@ -22,6 +22,22 @@ test('inference resolves the sibling Vulkan build under the same resources root 
   assert.equal(selected.backend, 'vulkan');
 });
 
+test('a bundled runtime remembered from another install still uses this install Vulkan build', async t => {
+  const resources = await mkdtemp(path.join(os.tmpdir(), 'beanpod-runtime-current-'));
+  const previous = await mkdtemp(path.join(os.tmpdir(), 'beanpod-runtime-previous-'));
+  t.after(() => Promise.all([rm(resources, { recursive: true, force: true }), rm(previous, { recursive: true, force: true })]));
+  const leaf = process.platform === 'win32' ? 'llama-completion.exe' : 'llama-completion';
+  const gpu = path.join(resources, 'local-tools', 'llama-vulkan', leaf);
+  const stale = path.join(previous, 'local-tools', 'llama', leaf);
+  for (const file of [path.join(resources, 'local-tools', 'llama', leaf), gpu, stale]) {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, '');
+  }
+  const selected = await resolveLlamaRuntime({ executable: stale, runtimeResources: resources, runtimeMode: 'vulkan' }, { run: async file => file === gpu ? '  Vulkan0: current GPU\n' : '' });
+  assert.equal(selected.executable, gpu);
+  assert.equal(selected.backend, 'vulkan');
+});
+
 test('auto custom runtime selects detected GPU; CPU explicitly disables every offload target', async () => {
   const config = { executable: process.execPath };
   const run = async () => 'Available devices:\n  CUDA0: NVIDIA test GPU (8192 MiB, 8000 MiB free)\n';

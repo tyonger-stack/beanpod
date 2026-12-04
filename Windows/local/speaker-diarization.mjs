@@ -98,7 +98,7 @@ export function alignSpeakerLabels(segments, { windows, speakers, duration }) {
   return { segments: relabeled, speakers: [...speakers] };
 }
 
-async function withSpeakerWindows(file, { signal, runtimeDirectory, runtimeResources, numSpeakers, mergeSilence = true }, consume) {
+async function withSpeakerWindows(file, { signal, runtimeDirectory, runtimeResources, numSpeakers, mergeSilence = true, priority }, consume) {
   validateSpeakerCount(numSpeakers);
   signal?.throwIfAborted();
   const root = runtimeDirectory || process.env.BEANPOD_DIARIZATION_DIR || path.join(runtimeResources || process.resourcesPath || path.resolve('Windows'), 'local-tools', 'speaker-diarization');
@@ -117,7 +117,7 @@ async function withSpeakerWindows(file, { signal, runtimeDirectory, runtimeResou
       try { await link(model, staged); }
       catch { await copyFile(model, staged); }
     }
-    const output = await runTool(executable, speakerDiarizationArguments(audio, numSpeakers), { cwd: dir, signal, timeout: 1800000 });
+    const output = await runTool(executable, speakerDiarizationArguments(audio, numSpeakers), { cwd: dir, signal, priority, timeout: Math.max(1_800_000, Math.ceil(duration * 4 * 1000)) });
     signal?.throwIfAborted();
     const turns = parseSpeakerTurns(output, duration, { mergeSilence });
     if (numSpeakers != null && turns.speakers.length !== numSpeakers) {
@@ -125,6 +125,10 @@ async function withSpeakerWindows(file, { signal, runtimeDirectory, runtimeResou
     }
     return await consume({ ...turns, duration, audio, dir });
   } finally { await rm(dir, { recursive: true, force: true }); }
+}
+
+export function speakerWindows(file, options = {}) {
+  return withSpeakerWindows(file, options, turns => ({ windows: turns.windows, speakers: turns.speakers, duration: turns.duration }));
 }
 
 export async function runSpeakerRelabel(file, segments, options = {}) {

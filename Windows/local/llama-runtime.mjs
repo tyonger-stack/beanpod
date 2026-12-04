@@ -72,7 +72,9 @@ function runtimePaths(config, options) {
   const vulkan = paths.join(resources, 'local-tools', 'llama-vulkan', name + suffix);
   const supplied = config.runtimeExecutable || config.executable;
   const knownDirs = ['llama', 'llama-vulkan'].map(dir => paths.join(resources, 'local-tools', dir).toLowerCase());
-  const custom = supplied && !knownDirs.includes(paths.dirname(supplied).toLowerCase()) ? supplied : null;
+  // 设置里记下的是上一次安装目录里的程序。换了安装位置后仍按当前程序自带的运行时选择，避免把 CPU 版当成指定的 Vulkan 程序。
+  const bundled = supplied && paths.basename(paths.dirname(paths.dirname(supplied))).toLowerCase() === 'local-tools' && ['llama', 'llama-vulkan'].includes(paths.basename(paths.dirname(supplied)).toLowerCase());
+  const custom = supplied && !bundled && !knownDirs.includes(paths.dirname(supplied).toLowerCase()) ? supplied : null;
   if (supplied && !paths.isAbsolute(supplied)) throw new Error('请选择运行时的完整路径。');
   return { platform, paths, cpu, vulkan, custom, native: supplied || cpu };
 }

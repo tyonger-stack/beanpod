@@ -66,7 +66,7 @@ export async function findTool(name) {
 export function runTool(
   executable,
   args,
-  { cwd, timeout = 120000, signal, limit = 4 * 1024 * 1024, onStderr } = {},
+  { cwd, timeout = 120000, signal, limit = 4 * 1024 * 1024, onStderr, priority } = {},
 ) {
   if (!path.isAbsolute(executable)) throw new Error("需要工具的完整路径。");
   const nodeEntry=win && /\.(?:mjs|c?js)$/i.test(executable);
@@ -86,6 +86,10 @@ export function runTool(
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
+    // The job guard starts its child without a priority class, so Windows lets the child inherit a lowered guard priority.
+    if (priority != null && child.pid) {
+      try { os.setPriority(child.pid, priority); } catch {}
+    }
     let stdout = [],
       stderr = [],
       length = 0,

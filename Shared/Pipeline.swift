@@ -72,10 +72,11 @@ extension BeanStore {
         guard let recording = recordings.first(where: { $0.id == id && $0.downloaded }), stages[id] == nil else { return }
         #if os(macOS)
         guard speakerRelabelJobs[id] == nil else { return }
-        let hasTranscript = !(recording.transcript ?? "").isEmpty
+        let unfinished = recording.transcriptRunState != nil
+        let hasTranscript = !(recording.transcript ?? "").isEmpty && !unfinished
         if !cloud, settings.engine == .qwen, settings.localASRModel == .qwen,
-           settings.speakerDiarizationEnabled, retranscribe || !hasTranscript {
-            if hasTranscript || !recording.segments.isEmpty || !recording.speakers.isEmpty {
+           settings.speakerDiarizationEnabled, (retranscribe || !hasTranscript) && (!unfinished || resumeIDs.contains(id)) {
+            if !unfinished, hasTranscript || !recording.segments.isEmpty || !recording.speakers.isEmpty {
                 let alert = NSAlert()
                 alert.messageText = "重新转写并区分说话人？"
                 alert.informativeText = "完成后将替换这条录音的文字稿、说话人标记和名称。失败或取消时保留原内容。"
@@ -99,6 +100,7 @@ extension BeanStore {
                     let next = self.workQueue.removeFirst()
                     await self.run(next)
                     self.retranscribing.remove(next)
+                    self.resumeIDs.remove(next)
                     self.viaCloud.remove(next)
                     self.speakerDiarizationSources.removeValue(forKey: next)
                     self.stages[next] = nil
@@ -160,6 +162,44 @@ extension BeanStore {
         }
     }
 
+    /// 打开后接着转上次没转完、而且不是用户取消或失败留下的录音。
+    func resumeOpenTranscripts() {
+        #if os(macOS)
+        for recording in recordings where recording.transcriptRunState == "open" && recording.downloaded && !recording.textOnly && !recording.isDictation {
+            continueTranscript(recording.id)
+        }
+        #endif
+    }
+
+    /// 从最后一句的开始时间接着转。不确认，不丢掉前面的句子。
+    func continueTranscript(_ id: UInt32) {
+        guard let i = index(id) else { return }
+        recordings[i].transcriptRun = "open"
+        resumeIDs.insert(id)
+        process(id)
+    }
+
+    /// 清掉已转出的文字，从头再转。调用前已经跟用户确认过。
+    func restartTranscript(_ id: UInt32) {
+        #if os(macOS)
+        let alert = NSAlert()
+        alert.messageText = "从头重新转写？"
+        alert.informativeText = "已经转出的文字会清掉，从头再转一遍。"
+        alert.addButton(withTitle: "从头重新转写")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        #endif
+        guard let i = index(id) else { return }
+        recordings[i].transcript = nil
+        recordings[i].segments = []
+        recordings[i].speakers = []
+        recordings[i].transcriptRun = nil
+        recordings[i].transcriptPartial = nil
+        resumeIDs.remove(id)
+        saveLibrary()
+        process(id, retranscribe: true)
+    }
+
     func processAllPending() {
         recordings.filter { $0.downloaded && !$0.isAnalyzed && !$0.isDictation }.forEach { process($0.id) }
     }
@@ -173,6 +213,74 @@ extension BeanStore {
         }
     }
 
+    #if os(macOS)
+    /// 长录音的文字稿存好以后，整段一次聚类区分说话人，只往还没标说话人的句子里按时间填编号。
+    func scheduleSpeakerFollowUp(_ id: UInt32) {
+        speakerFollowUpTasks[id]?.cancel()
+        let audio = wavURL(id)
+        let token = UUID()
+        speakerFollowUpTokens[id] = token
+        toast("person.2", String(localized: "文字稿已保存，正在后台区分说话人…"))
+        speakerFollowUpTasks[id] = Task { [weak self] in
+            do {
+                let inference = Task.detached(priority: .utility) {
+                    let wave = try SpeakerRelabel.wavSource(audio)
+                    try Task.checkCancellation()
+                    let windows = try await SpeakerDiarization.windows(wav: wave.data, duration: wave.duration)
+                    return (windows, wave.duration)
+                }
+                let (windows, duration) = try await withTaskCancellationHandler {
+                    try await inference.value
+                } onCancel: {
+                    inference.cancel()
+                }
+                // 整理、润色还在改这条的分句时先等着，免得互相覆盖
+                while self?.stages[id] != nil { try await Task.sleep(for: .seconds(1)) }
+                guard let self, self.speakerFollowUpTokens[id] == token else { return }
+                self.speakerFollowUpTasks[id] = nil
+                self.speakerFollowUpTokens[id] = nil
+                guard let i = self.index(id), self.recordings[i].transcriptPartial != true,
+                      !self.recordings[i].segments.isEmpty,
+                      self.recordings[i].segments.allSatisfy({ $0.speaker == nil }) else { return }
+                let result = try SpeakerRelabel.align(segments: self.recordings[i].segments, windows: windows, duration: duration)
+                for n in self.recordings[i].segments.indices { self.recordings[i].segments[n].speaker = result.assignments[n] }
+                self.recordings[i].speakers = result.names
+                self.saveLibrary()
+                self.toast("person.2", String(localized: "说话人已标好"))
+            } catch is CancellationError {
+            } catch {
+                guard let self, !Task.isCancelled, self.speakerFollowUpTokens[id] == token else { return }
+                self.speakerFollowUpTasks[id] = nil
+                self.speakerFollowUpTokens[id] = nil
+                self.addLog("后台区分说话人失败：\(error.localizedDescription)")
+                self.toast("person.2", String(localized: "文字稿已保存，说话人没区分出来，可以稍后重新区分"))
+            }
+        }
+    }
+    #endif
+
+    /// 长录音边转边存：只覆盖空的或还没转完的文字稿，用户动过就不再写。
+    func applyPartialTranscript(_ id: UInt32, segments incoming: [Segment], engine: String, keepRawText: Bool) {
+        guard let i = index(id) else { return }
+        let current = recordings[i]
+        guard (current.transcript ?? "").isEmpty || current.transcriptRunState != nil else { return }
+        if let source = speakerDiarizationSources[id] {
+            guard source.transcript == current.transcript, source.segments == current.segments, source.speakers == current.speakers else { return }
+        }
+        recordings[i].segments = incoming.map { segment in
+            var value = segment
+            if !keepRawText { value.text = applyVocabulary(value.text) }
+            return value
+        }
+        recordings[i].transcript = recordings[i].segments.map(\.text).joined(separator: "\n")
+        recordings[i].transcriptPartial = nil
+        recordings[i].transcriptRun = "open"
+        recordings[i].transcribedBy = engine
+        recordings[i].translation = nil
+        saveLibrary()
+        if speakerDiarizationSources[id] != nil { speakerDiarizationSources[id] = recordings[i] }
+    }
+
     private func run(_ id: UInt32) async {
         guard let rec = recordings.first(where: { $0.id == id }) else { return }
 
@@ -184,7 +292,14 @@ extension BeanStore {
 
         let source = speakerDiarizationSources[id]
         let diarize = source != nil
-        let needsASR = diarize || (rec.transcript ?? "").isEmpty || retranscribing.contains(id)
+        // 空的或上次没转完的文字稿可以边转边存；已有完整文字稿时，旧的留到新的转出来为止
+        let progressive = (rec.transcript ?? "").isEmpty || (resumeIDs.contains(id) && rec.transcriptRunState != nil)
+        let resume = resumeIDs.contains(id)
+        let point = resume ? Recording.resumePoint(rec.segments) : (kept: [Segment](), from: 0.0)
+        let needsASR = diarize || progressive || retranscribing.contains(id)
+        #if os(macOS)
+        if needsASR { speakerFollowUpTasks[id]?.cancel() }
+        #endif
         // 1. 转写
         if needsASR {
             stages[id] = .transcribing(0)
@@ -225,8 +340,23 @@ extension BeanStore {
                         }
                     }
                     #if os(macOS)
+                    let from = point.from
+                    let fallback = point.kept
+                    let onSegments: (@Sendable ([Segment]) async -> Void)? = progressive ? { [weak self] partial in
+                        await MainActor.run {
+                            let current = self?.recordings.first { $0.id == id }?.segments ?? fallback
+                            let kept = from > 0 ? current.filter { $0.start < from } : []
+                            self?.applyPartialTranscript(id, segments: (kept.isEmpty && from > 0 ? fallback : kept) + partial, engine: selection.asrName, keepRawText: assist != .off)
+                        }
+                    } : nil
                     segments = try await QwenASR.shared.transcribe(asrAudio, serverPath: settings.llamaServerPath,
-                                                                 selection: selection, diarize: diarize, progress: progress)
+                                                                 selection: selection, diarize: diarize, progress: progress,
+                                                                 fromSeconds: point.from, onSegments: onSegments)
+                    if resume, let currentIndex = index(id) {
+                        let current = recordings[currentIndex].segments
+                        let kept = point.from > 0 ? current.filter { $0.start < point.from } : []
+                        segments = (kept.isEmpty ? point.kept : kept) + segments
+                    }
                     #else
                     segments = try await QwenASR.shared.transcribe(asrAudio, serverPath: settings.llamaServerPath,
                                                                  selection: selection, progress: progress)
@@ -239,8 +369,13 @@ extension BeanStore {
                 }
                 try Task.checkCancellation()
                 guard let i = index(id) else { return }
-                if let source {
-                    try checkSpeakerDiarizationSource(source, against: recordings[i])
+                // 边转边存会更新这份对照，所以要取最新的
+                if let latest = speakerDiarizationSources[id] {
+                    try checkSpeakerDiarizationSource(latest, against: recordings[i])
+                } else if progressive, !(recordings[i].transcript ?? "").isEmpty, recordings[i].transcriptRunState == nil {
+                    throw ASRError.startFailed(String(localized: "转写期间文字稿已被编辑，已保留您的修改。"))
+                }
+                if diarize {
                     let count = (segments.compactMap(\.speaker).max() ?? -1) + 1
                     recordings[i].speakers = (0..<count).map { String(localized: "说话人 \($0 + 1)") }
                 }
@@ -250,14 +385,28 @@ extension BeanStore {
                     return value
                 }
                 recordings[i].transcript = recordings[i].segments.map(\.text).joined(separator: "\n")
+                recordings[i].transcriptPartial = nil
+                recordings[i].transcriptRun = nil
                 recordings[i].translation = nil
                 recordings[i].transcribedBy = engine
                 saveLibrary()
+                #if os(macOS)
+                // 长录音只先出了文字，说话人整段聚类后再补
+                if diarize, !segments.isEmpty, segments.allSatisfy({ $0.speaker == nil }) { scheduleSpeakerFollowUp(id) }
+                #endif
             } catch {
-                let kept = !(rec.transcript ?? "").isEmpty
+                if let i = index(id), recordings[i].transcriptRunState != nil, !(error is CancellationError) {
+                    recordings[i].transcriptRun = "failed"
+                    saveLibrary()
+                }
+                let current = index(id).map { recordings[$0] } ?? rec
+                let kept = !(current.transcript ?? "").isEmpty
+                let detail = current.transcriptRunState != nil
+                    ? String(localized: "\n已经转出来的部分先存着。再次打开会接着转，也可以从头重新转写。")
+                    : kept ? String(localized: "\n原来的文字稿和纪要都留着没动，可以再试一次。") : String(localized: "\n录音本身没问题，可以再试一次。")
                 problem = Problem(title: String(localized: "「\(rec.displayTitle)」没转写出来"),
-                                  detail: error.localizedDescription + (kept ? String(localized: "\n原来的文字稿和纪要都留着没动，可以再试一次。") : String(localized: "\n录音本身没问题，可以再试一次。")),
-                                  action: diarize && kept ? .retranscribe(id) : .process(id))
+                                  detail: error.localizedDescription + detail,
+                                  action: diarize && kept && current.transcriptPartial != true ? .retranscribe(id) : .process(id))
                 return
             }
         }
@@ -387,6 +536,7 @@ extension BeanStore {
             recordings[i].segments[n].clean = nil
         }
         recordings[i].translation = nil
+        recordings[i].transcriptPartial = nil
         if !clean { recordings[i].transcript = recordings[i].segments.map(\.text).joined(separator: "\n") }
         saveLibrary()
         if let (wrong, right) = Self.changedSpan(from: old, to: text) {
@@ -1128,7 +1278,7 @@ extension BeanStore {
     /// 有了分析模型之后，把之前只按关键词粗分过类的录音补上完整纪要。
     func upgradeRoughNotes() {
         guard analysisAvailable else { return }
-        recordings.filter { $0.transcript != nil && ($0.analyzedBy == nil || $0.analyzedBy == "关键词规则") && stages[$0.id] == nil && !$0.isDictation }
+        recordings.filter { $0.transcriptRunState == nil && $0.transcript != nil && ($0.analyzedBy == nil || $0.analyzedBy == "关键词规则") && stages[$0.id] == nil && !$0.isDictation }
             .forEach { process($0.id) }
     }
 

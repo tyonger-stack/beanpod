@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { watch } from 'node:fs';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { RecordingLibrary, swiftDateToISO } from './index.mjs';
+import { RecordingLibrary, replaceFile, swiftDateToISO } from './index.mjs';
 
 async function fixture(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beanpod-library-'));
@@ -250,4 +251,67 @@ test('dictation audio and text fallback persist origin and metadata in their fir
  const details={title:'dictation',duration:1.25,origin:'语音输入',transcript:'polished',rawTranscript:'raw',typedInto:'native-target'};
  const record=await library.importAudio(audio,details);assert.equal(record.transcript,'polished');assert.equal(record.rawTranscript,'raw');assert.equal(record.typedInto,'native-target');assert.equal(record.origin,'语音输入');assert.equal(record.duration,1.25);
  const note=await library.importNote('polished',details);assert.equal(note.origin,'语音输入');assert.equal(note.duration,1.25);assert.equal(note.rawTranscript,'raw');assert.equal(note.typedInto,'native-target');assert.equal(note.textOnly,true);
+});
+
+test('an open transcript can be paused and a text edit keeps the run', async t => {
+  const { root, library } = await fixture(t);
+  await fs.writeFile(path.join(root, 'library.json'), JSON.stringify([{ id: 4, transcript: '半句', segments: [{ start: 0, end: 2, text: '半句' }], transcriptPartial: true }]));
+  let saved = await library.update(4, { transcriptRun: 'paused', transcriptPartial: false });
+  assert.equal(saved.transcriptRun, 'paused');
+  assert.equal('transcriptPartial' in saved, false);
+  saved = await library.update(4, { transcriptRun: null });
+  assert.equal('transcriptRun' in saved, false);
+  saved = await library.update(4, { transcriptRun: 'open' });
+  saved = await library.update(4, { transcript: '用户改过', segments: [{ start: 0, text: '用户改过' }] });
+  assert.equal(saved.transcriptRun, 'open');
+});
+
+test('replacing the library retries a brief Windows lock and keeps the old file when the lock stays', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beanpod-replace-'));
+  try {
+    const target = path.join(dir, 'library.json');
+    const temporary = path.join(dir, 'new.tmp');
+    await fs.writeFile(target, 'old');
+    await fs.writeFile(temporary, 'new');
+    let attempts = 0;
+    await replaceFile(temporary, target, {
+      attempts: 4, wait: async () => {},
+      rename: async (from, to) => {
+        attempts++;
+        if (attempts < 3) throw Object.assign(new Error('locked'), { code: 'EPERM' });
+        await fs.rename(from, to);
+      },
+    });
+    assert.equal(attempts, 3);
+    assert.equal(await fs.readFile(target, 'utf8'), 'new');
+
+    await fs.writeFile(target, 'old');
+    await fs.writeFile(temporary, 'moved');
+    await replaceFile(temporary, target, {
+      attempts: 2, wait: async () => {},
+      rename: async (from, to) => { await fs.rename(from, to); throw Object.assign(new Error('late'), { code: 'EPERM' }); },
+    });
+    assert.equal(await fs.readFile(target, 'utf8'), 'moved');
+
+    await fs.writeFile(target, 'old');
+    await fs.writeFile(temporary, 'blocked');
+    await assert.rejects(replaceFile(temporary, target, {
+      attempts: 3, wait: async () => {},
+      rename: async () => { throw Object.assign(new Error('locked'), { code: 'EPERM' }); },
+    }), { code: 'EPERM' });
+    assert.equal(await fs.readFile(target, 'utf8'), 'old');
+    assert.equal(await fs.readFile(temporary, 'utf8'), 'blocked');
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test('repeated saves still land while the library directory is being watched', async t => {
+  const { root, library } = await fixture(t);
+  await fs.writeFile(path.join(root, 'library.json'), JSON.stringify([{ id: 3, transcript: '' }]));
+  const changes = watch(root);
+  t.after(() => changes.close());
+  for (let i = 1; i <= 20; i++) {
+    const saved = await library.update(3, { transcript: `第${i}句`, segments: [{ start: 0, end: 1, text: `第${i}句` }], transcriptPartial: i < 20 });
+    assert.equal(saved.transcript, `第${i}句`);
+  }
+  assert.equal((await library.get(3)).transcriptPartial, undefined);
 });

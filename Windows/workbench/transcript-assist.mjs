@@ -66,7 +66,7 @@ export async function assistASR(result, options) {
   const segments=result.segments?.length?result.segments:[{start:0,text:result.transcript}];
   const assisted=await assistTranscript(segments.map(s=>s.text),options);
   const clean=assisted.map(text=>correctTranscript(text,options.vocabulary));
-  return {...result,segments:segments.map((segment,i)=>({...segment,...(clean[i]!==segment.text?{clean:clean[i]}:{})}))};
+  return {...result,segments:segments.map((segment,i)=>({...segment,...(segment.clean == null && clean[i]!==segment.text?{clean:clean[i]}:{})}))};
 }
 
 export function transcriptForAnalysis(record, mode) {

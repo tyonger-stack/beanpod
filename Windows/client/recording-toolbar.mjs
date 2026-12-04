@@ -1,4 +1,5 @@
 import { symbol } from './symbols.mjs';
+import { transcriptRunOf } from './transcript-run.mjs';
 import { deviceFileIdentity } from './device-file-identity.mjs';
 
 export function installRecordingToolbar(ui, scenes) {
@@ -72,6 +73,9 @@ export function installRecordingToolbar(ui, scenes) {
   more.body.append(button('record-reprocess', '重新整理纪要', () => click('analyze')));
   more.body.append($('transcribe'));
   $('transcribe').textContent = '重新转写';
+  const restart = button('record-retranscribe-restart', '从头重新转写', () => { $('transcribe').dataset.restart = '1'; $('transcribe').click(); });
+  restart.hidden = true;
+  more.body.append(restart);
   const cloud = $('cloud-retranscribe');
   if (cloud) { cloud.textContent = '交给云端重转'; more.body.append(cloud); }
   const relabel = button('record-relabel-speakers', '重新区分说话人…', () => {
@@ -179,6 +183,9 @@ export function installRecordingToolbar(ui, scenes) {
     const item = state.selected;
     const busy = Boolean(state.cloudBusy || state.saving || state.trashBusy);
     const text = Boolean(item?.transcript?.trim());
+    const unfinished = Boolean(transcriptRunOf(item));
+    $('transcribe').textContent = unfinished && state.transcribingId !== item?.id ? '继续转写' : '重新转写';
+    restart.hidden = !unfinished;
     reprocess.disabled = busy || !text;
     $('record-reprocess').disabled = reprocess.disabled;
     retitle.disabled = busy || !text || !configured || Boolean($('retitle-record')?.disabled);
@@ -219,6 +226,7 @@ export function installRecordingToolbar(ui, scenes) {
     update();
   }
   document.addEventListener('beanpod-selection', () => { updateMenus(); void updateModels().catch(error => ui.status(error.message)); });
+  document.addEventListener('beanpod-transcript-mark', update);
   document.addEventListener('beanpod-library-changed', updateMenus);
   document.addEventListener('beanpod-device-changed', event => { device = event.detail; update(); });
   document.addEventListener('input', update);

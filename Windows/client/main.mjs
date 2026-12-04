@@ -15,6 +15,7 @@ import os from 'node:os';
 import { installDeviceController } from './device-controller.mjs';
 import { randomUUID } from 'node:crypto';
 import { runQwenDiarization, runSpeakerRelabel, validateSpeakerCount } from '../local/speaker-diarization.mjs';
+import { fillSpeakers, longRecordingSeconds, mergeResume, resumePoint, serialQueue, speakerTimeline, transcribeBySentences } from '../local/long-transcription.mjs';
 import { transcribeFile, analyzeTranscript, testModel } from '../cloud/index.mjs';
 import { localizeDialog, translateUI, resolveLanguage } from './i18n-core.mjs';
 import { registerGetSeed } from '../getseed/main.mjs';
@@ -222,6 +223,63 @@ let resultGeneration = 0;
 let cloudConfig;
 let cloudRequest;
 let pendingResult;
+const speakerJobs = new Map();
+const speakerQueue = serialQueue();
+const transcriptBusy = new Set();
+let activeCloudId = null;
+let cloudStop = null;
+function unfinishedRun(record) {
+  if (record?.transcriptRun === 'open' || record?.transcriptRun === 'paused' || record?.transcriptRun === 'failed') return record.transcriptRun;
+  return record?.transcriptPartial === true ? 'open' : '';
+}
+async function markTranscriptRun(id, run) {
+  const current = await library.get(id).catch(() => null);
+  if (!current?.transcript?.trim() || !unfinishedRun(current) || current.transcriptRun === run) return;
+  await library.update(id, { transcriptRun: run, transcriptPartial: false });
+}
+function notifyTranscript(id, phase, record) {
+  if (!window || window.isDestroyed()) return;
+  window.webContents.send('library:transcript', { id, phase, transcript: record?.transcript ?? '', segments: record?.segments || [], speakers: record?.speakers || [], transcribedBy: record?.transcribedBy || '', transcriptRun: record?.transcriptRun || '' });
+}
+function cancelSpeakerJob(id) {
+  speakerJobs.get(id)?.abort();
+  speakerJobs.delete(id);
+}
+function scheduleSpeakerLabels(id, config) {
+  cancelSpeakerJob(id);
+  const controller = new AbortController();
+  const { signal } = controller;
+  speakerJobs.set(id, controller);
+  if (speakerQueue.pending()) notifyTranscript(id, 'speakers-queued');
+  void (async () => {
+    try {
+      const timeline = await speakerQueue(async () => {
+        if (signal.aborted) return null;
+        notifyTranscript(id, 'diarizing');
+        return speakerTimeline(await library.audioPath(id), { signal, runtimeResources: config.runtimeResources });
+      });
+      if (signal.aborted) return;
+      if (!timeline) throw new Error('未能区分说话人');
+      // A label write while a result for this recording is still pending would make that result fail its source check.
+      while (!signal.aborted && (transcriptBusy.has(id) || pendingResult?.id === id)) await new Promise(resolve => setTimeout(resolve, 1000));
+      if (signal.aborted) return;
+      const current = await library.get(id);
+      if (unfinishedRun(current)) return;
+      const labeled = fillSpeakers(current.segments, timeline);
+      if (!labeled) throw new Error('未能为现有分段确定说话人');
+      const saved = await library.update(id, { segments: labeled.segments, speakers: labeled.speakers }, {
+        checkSource: true, sourceTranscript: current.transcript, sourceSpeakerState: JSON.stringify([current.segments, current.speakers]),
+        beforeCommit: () => signal.throwIfAborted(),
+      });
+      invalidate(id);
+      notifyTranscript(id, 'speakers', saved);
+    } catch {
+      if (!signal.aborted) notifyTranscript(id, 'speakers-failed');
+    } finally {
+      if (speakerJobs.get(id) === controller) speakerJobs.delete(id);
+    }
+  })();
+}
 let captureIntent = 0;
 let captureGeneration = 0;
 const revisions = new Map();
@@ -504,6 +562,7 @@ async function registerIPC() {
     const controller = new AbortController();
     cloudRequest = controller;
     pendingResult = null;
+    cancelSpeakerJob(id);
     const revision = revisions.get(id) || 0;
     const generation = resultGeneration;
     try {
@@ -533,26 +592,68 @@ async function registerIPC() {
     const controller = new AbortController();
     cloudRequest = controller;
     pendingResult = null;
-    const timer = kind === 'rewrite' || diarize ? undefined : setTimeout(() => controller.abort(new Error('请求超时')), (config.timeoutSeconds + (config.fallback?.timeoutSeconds || 0)) * 1000);
+    const timer = kind === 'rewrite' || diarize ? undefined : setTimeout(() => { cloudStop = cloudStop || 'failed'; controller.abort(new Error('请求超时')); }, (config.timeoutSeconds + (config.fallback?.timeoutSeconds || 0)) * 1000);
     const revision = revisions.get(id) || 0;
+    cloudStop = null;
+    activeCloudId = id;
     try {
       const item = await library.get(id);
-      if (diarize && (item.transcript?.trim() || item.segments?.length || item.speakers?.length)) {
+      const resume = kind === 'transcribe' && options?.resume === true && options?.restart !== true && Boolean(unfinishedRun(item));
+      const restart = kind === 'transcribe' && options?.restart === true;
+      if (restart && unfinishedRun(item)) {
+        const confirmation = await dialog.showMessageBox(window, { type: 'question', buttons: ['取消', '从头重新转写'], defaultId: 0, cancelId: 0, message: '从头重新转写？', detail: '已经转出的文字会清掉，从头再转一遍。' });
+        if (confirmation.response !== 1) throw new Error('已取消重新转写');
+      } else if (diarize && !resume && (item.transcript?.trim() || item.segments?.length || item.speakers?.length)) {
         const confirmation = await dialog.showMessageBox(window, { type: 'question', buttons: ['取消', '重新转写'], defaultId: 0, cancelId: 0, message: '重新区分说话人并转写？', detail: '这会替换已有文字稿、分段和说话人姓名。' });
         if (confirmation.response !== 1) throw new Error('已取消重新转写');
       }
       controller.signal.throwIfAborted();
       let patch;
       let material;
+      let progressiveSource = null;
+      if (kind === 'transcribe') cancelSpeakerJob(id);
+      transcriptBusy.add(id);
+      // Only an empty or unfinished transcript is overwritten while recognition is still running.
+      const publishTranscript = async (partial, complete = false) => {
+        const saved = await library.update(id, {
+          transcript: partial.transcript, segments: partial.segments, transcribedBy: config.model,
+          transcriptRun: complete ? null : 'open', transcriptPartial: false,
+          ...((partial.segments || []).some(segment => segment.speaker != null) ? {} : { speakers: [] }),
+        });
+        progressiveSource = { transcript: saved.transcript, segments: saved.segments, speakers: saved.speakers };
+        notifyTranscript(id, complete ? 'transcribed' : 'partial', saved);
+      };
       if (kind === 'transcribe') {
-        const result = diarize
+        const longDiarized = diarize && Number(item.duration) > longRecordingSeconds;
+        const progressive = longDiarized && (resume || restart || !item.transcript?.trim() || Boolean(unfinishedRun(item)));
+        const point = resume ? resumePoint(item.segments) : { kept: [], from: 0 };
+        const result = longDiarized
+          ? await withVoxtAudio(await library.audioPath(id), preferences.voxtOptimization === true, controller.signal, async file => {
+            const sliced = await transcribeBySentences(file, config, {
+              signal: controller.signal, fromSeconds: point.from,
+              onSegments: progressive ? async partial => {
+                const current = await library.get(id).catch(() => null);
+                const live = (current?.segments || []).filter(segment => segment.start < point.from);
+                const segments = mergeResume(live.length ? live : point.kept, partial.segments);
+                await publishTranscript({ transcript: segments.map(segment => segment.text).join('\n'), segments });
+              } : undefined,
+            });
+            const segments = mergeResume(point.kept, sliced.segments);
+            return { ...sliced, segments, transcript: segments.map(segment => segment.text).join('\n'), speakers: [] };
+          })
+          : diarize
           ? await withVoxtAudio(await library.audioPath(id), preferences.voxtOptimization === true, controller.signal, file => runQwenDiarization(file, config, { signal: controller.signal }))
           : await transcribeWithModel(await library.audioPath(id), config, { signal: controller.signal, detailed: true });
         clearTimeout(timer);
-        const corrected = preferences.transcriptAssist && preferences.transcriptAssist !== 'off'
-          ? await assistASR(result, transcriptAssistOptions(controller.signal))
-          : { ...result, transcript: correctTranscript(result.transcript, preferences.corrections), segments: result.segments.map(segment => ({ ...segment, text: correctTranscript(segment.text, preferences.corrections) })) };
-        patch = { transcript: corrected.transcript, segments: corrected.segments, transcribedBy: result.modelUsed || config.model, ...(diarize ? { speakers: result.speakers } : {}) };
+        const plain = { ...result, transcript: correctTranscript(result.transcript, preferences.corrections), segments: result.segments.map(segment => ({ ...segment, text: correctTranscript(segment.text, preferences.corrections) })) };
+        if (progressive) await publishTranscript(plain, true);
+        if (longDiarized) scheduleSpeakerLabels(id, config);
+        let corrected = plain;
+        if (preferences.transcriptAssist && preferences.transcriptAssist !== 'off') {
+          try { corrected = await assistASR(result, transcriptAssistOptions(controller.signal)); }
+          catch (error) { if (controller.signal.aborted || !progressive) throw error; corrected = plain; }
+        }
+        patch = { transcript: corrected.transcript, segments: corrected.segments, transcribedBy: result.modelUsed || config.model, ...(Array.isArray(result.speakers) ? { speakers: result.speakers } : {}) };
       } else if (kind === 'rewrite') {
         material = buildRewriteMaterial({ ...item, title: item.title || '未命名' });
         const { mode, extra } = options;
@@ -578,17 +679,25 @@ async function registerIPC() {
       }
       if (controller.signal.aborted) throw new Error('请求已取消或超时');
       const token = randomUUID();
-      pendingResult = { token, id, revision, sourceTranscript: item.transcript, ...(diarize ? { sourceSpeakerState: JSON.stringify([item.segments, item.speakers]) } : {}), material, patch, ...(kind === 'analyze' ? { polish: { source: item, config, mode: preferences.transcriptAssist, vocabulary: preferences.corrections } } : {}), generation: resultGeneration };
+      const sourceTranscript = progressiveSource ? progressiveSource.transcript : item.transcript;
+      const sourceSpeakerState = diarize || progressiveSource ? JSON.stringify([progressiveSource ? progressiveSource.segments : item.segments, progressiveSource ? progressiveSource.speakers : item.speakers]) : undefined;
+      pendingResult = { token, id, revision, sourceTranscript, ...(sourceSpeakerState !== undefined ? { sourceSpeakerState } : {}), material, patch, ...(kind === 'analyze' ? { polish: { source: item, config, mode: preferences.transcriptAssist, vocabulary: preferences.corrections } } : {}), generation: resultGeneration };
       return token;
     } catch (error) {
+      if (kind === 'transcribe' && error?.message !== '已取消重新转写' && (cloudStop === 'paused' || !controller.signal.aborted)) await markTranscriptRun(id, cloudStop === 'paused' ? 'paused' : 'failed');
       if (controller.signal.aborted) throw new Error('请求已取消或超时');
       throw error;
-    } finally { clearTimeout(timer); cloudRequest = null; }
+    } finally { clearTimeout(timer); cloudRequest = null; transcriptBusy.delete(id); if (activeCloudId === id) activeCloudId = null; }
   });
   handle('cloud:apply', async token => {
     const result = pendingResult;
     pendingResult = null;
     if (!result || result.token !== token) throw new Error('结果已失效');
+    transcriptBusy.add(result.id);
+    try { return await applyResult(result); }
+    finally { transcriptBusy.delete(result.id); }
+  });
+  async function applyResult(result) {
     const item = await library.get(result.id);
     if ((revisions.get(result.id) || 0) !== result.revision || item.transcript !== result.sourceTranscript) throw new Error('正文已修改，结果已丢弃');
     if (result.patch.rewrite) {
@@ -617,13 +726,13 @@ async function registerIPC() {
       } catch { return saved; }
     }
     return saved;
-  });
-  handle('cloud:cancel', () => { resultGeneration++; cloudRequest?.abort(); pendingResult = null; return true; });
+  }
+  handle('cloud:cancel', (pause = false) => { if (pause === true) cloudStop = 'paused'; resultGeneration++; cloudRequest?.abort(); pendingResult = null; return true; });
 
   handle('trash:list', async () => { await trash.purgeExpired(); return trash.list(); });
   handle('trash:move', async id => {
     id = idValue(id);
-    invalidate(id); resultGeneration++; cloudRequest?.abort(); pendingResult = null;
+    invalidate(id); resultGeneration++; cloudRequest?.abort(); cancelSpeakerJob(id); pendingResult = null;
     return trash.moveToTrash(id);
   });
   for (const method of ['restore', 'deleteForever']) handle(`trash:${method}`, async id => {
@@ -819,6 +928,7 @@ function createWindow() {
   const endSession = () => {
     dictationCorrection?.abort();
     resultGeneration++; captureGeneration++; captureIntent = 0; cloudConfig = undefined; cloudRequest?.abort(); pendingResult = null;
+    for (const id of [...speakerJobs.keys()]) cancelSpeakerJob(id);
     settingsWindow?.destroy();
   };
   window.on('closed', endSession);

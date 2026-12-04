@@ -1,0 +1,124 @@
+import path from 'node:path';
+import os from 'node:os';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { normalizeAudio, pcm16kMonoWav } from './audio.mjs';
+import { runMultimodal } from './multimodal.mjs';
+import { alignSpeakerLabels, speakerWindows } from './speaker-diarization.mjs';
+import { encodeWav, readMonoPCM } from '../client/pcm-wav.mjs';
+import { lastPauseCut } from '../client/pcm-recorder.mjs';
+
+export const longRecordingSeconds = 600;
+const sampleRate = 16000;
+const longestSentenceSeconds = 15;
+
+export function sentenceChunks(samples, rate = sampleRate) {
+  const ranges = [];
+  const longest = longestSentenceSeconds * rate;
+  let start = 0;
+  while (samples.length - start > longest) {
+    const cut = Math.max(Math.floor(rate * 1.5), Math.min(lastPauseCut(samples.subarray(start, start + longest), rate, true) ?? longest, longest));
+    ranges.push({ start, end: start + cut });
+    start += cut;
+  }
+  if (samples.length - start > rate / 4) ranges.push({ start, end: samples.length });
+  return ranges;
+}
+
+export function hasSpeech(samples) {
+  const frame = 320, count = Math.floor(samples.length / frame);
+  if (count < 10) return false;
+  const energy = new Float64Array(count);
+  for (let index = 0; index < count; index++) {
+    let total = 0;
+    for (let offset = index * frame; offset < (index + 1) * frame; offset++) {
+      const value = samples[offset] / 32768;
+      total += value * value;
+    }
+    energy[index] = Math.sqrt(total / frame);
+  }
+  energy.sort();
+  const loud = energy[Math.floor(count * 9 / 10)], quiet = energy[Math.floor(count / 5)];
+  return loud > 0.005 && loud > quiet * 1.8;
+}
+
+export function isFiller(text) {
+  const core = [...text].filter(char => !/[\p{P}\s]/u.test(char));
+  return core.length <= 2 && core.every(char => '啊嗯呃哦唉哎嘿噢额'.includes(char));
+}
+
+function emptyRecognition(error) {
+  return /没有返回转写|未返回完整|没有可转写/.test(String(error?.message || ''));
+}
+
+async function loadSamples(file, directory, signal) {
+  const audio = (await pcm16kMonoWav(file)) ? file : await normalizeAudio(file, directory, { signal });
+  const { samples, rate } = readMonoPCM(await readFile(audio));
+  if (rate !== sampleRate || !samples.length) throw new Error('音频时长无效');
+  return samples;
+}
+
+export function resumePoint(segments) {
+  if (!Array.isArray(segments) || !segments.length) return { kept: [], from: 0 };
+  const from = Number(segments[segments.length - 1]?.start);
+  if (!Number.isFinite(from) || from < 0) return { kept: [], from: 0 };
+  return { kept: segments.slice(0, -1).map(segment => ({ ...segment })), from };
+}
+
+export function mergeResume(kept, added) {
+  return [...(kept || []).map(segment => ({ ...segment })), ...(added || [])];
+}
+
+export async function transcribeBySentences(file, config, { signal, onSegments, fromSeconds = 0 } = {}) {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'beanpod-sentences-'));
+  try {
+    const samples = await loadSamples(file, directory, signal);
+    const duration = samples.length / sampleRate;
+    const clip = path.join(directory, 'sentence.wav');
+    const segments = [];
+    for (const range of sentenceChunks(samples)) {
+      signal?.throwIfAborted();
+      if (range.end / sampleRate <= fromSeconds + 0.05) continue;
+      const piece = samples.subarray(range.start, range.end);
+      if (!hasSpeech(piece)) continue;
+      await writeFile(clip, encodeWav([piece], sampleRate));
+      let text = '';
+      try {
+        text = (await runMultimodal(clip, config, { signal })).transcript.trim();
+      } catch (error) {
+        if (signal?.aborted || !emptyRecognition(error)) throw error;
+      }
+      if (!text || isFiller(text)) continue;
+      segments.push({ start: range.start / sampleRate, end: range.end / sampleRate, text });
+      await onSegments?.({ transcript: segments.map(segment => segment.text).join('\n'), segments: segments.map(segment => ({ ...segment })), duration });
+    }
+    if (!segments.length) {
+      if (fromSeconds > 0) return { transcript: '', segments: [], duration, modelUsed: config.model };
+      throw new Error('音频没有可转写的内容');
+    }
+    return { transcript: segments.map(segment => segment.text).join('\n'), segments, duration, modelUsed: config.model };
+  } finally { await rm(directory, { recursive: true, force: true }); }
+}
+
+export function serialQueue() {
+  let tail = Promise.resolve();
+  let pending = 0;
+  const enqueue = task => {
+    pending++;
+    const run = tail.then(task).finally(() => { pending--; });
+    tail = run.catch(() => {});
+    return run;
+  };
+  enqueue.pending = () => pending;
+  return enqueue;
+}
+
+export async function speakerTimeline(file, { signal, runtimeResources } = {}) {
+  const parsed = await speakerWindows(file, { signal, runtimeResources, priority: os.constants.priority.PRIORITY_BELOW_NORMAL });
+  return parsed?.windows?.length ? parsed : null;
+}
+
+export function fillSpeakers(segments, timeline) {
+  if (!Array.isArray(segments) || !segments.length || segments.some(segment => Number.isInteger(segment.speaker))) return null;
+  try { return alignSpeakerLabels(segments, timeline); }
+  catch { return null; }
+}

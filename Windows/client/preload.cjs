@@ -60,6 +60,14 @@ contextBridge.exposeInMainWorld('beanpod', Object.freeze({
   configureCloud: config => ipcRenderer.invoke('cloud:configure', config),
   runSpeakerRelabel: (id, numSpeakers) => ipcRenderer.invoke('speakers:relabel', id, numSpeakers),
   runCloud: (id, kind, options) => ipcRenderer.invoke('cloud:run', id, kind, options),
+  onTranscriptProgress: callback => {
+    const listener = (_event, update) => {
+      if (!update || !Number.isInteger(update.id) || typeof update.transcript !== 'string' || !Array.isArray(update.segments)) return;
+      callback({ id: update.id, phase: typeof update.phase === 'string' ? update.phase : '', transcript: update.transcript, segments: update.segments, speakers: Array.isArray(update.speakers) ? update.speakers : [], transcribedBy: typeof update.transcribedBy === 'string' ? update.transcribedBy : '', transcriptRun: typeof update.transcriptRun === 'string' ? update.transcriptRun : '' });
+    };
+    ipcRenderer.on('library:transcript', listener);
+    return () => ipcRenderer.removeListener('library:transcript', listener);
+  },
   rewriteModes: () => ipcRenderer.invoke('rewrite:modes'),
   batchOrganize: (ids, operation, value) => ipcRenderer.invoke('organize:batch', ids, operation, value),
   renameTag: (oldName, name) => ipcRenderer.invoke('organize:renameTag', oldName, name),
@@ -71,7 +79,7 @@ contextBridge.exposeInMainWorld('beanpod', Object.freeze({
   restoreTrash: id => ipcRenderer.invoke('trash:restore', id),
   deleteTrash: id => ipcRenderer.invoke('trash:deleteForever', id),
   applyCloud: token => ipcRenderer.invoke('cloud:apply', token),
-  cancelCloud: () => ipcRenderer.invoke('cloud:cancel'),
+  cancelCloud: pause => ipcRenderer.invoke('cloud:cancel', pause === true),
   toggleStar: id => ipcRenderer.invoke('library:toggleStar', id),
   organization: () => ipcRenderer.invoke('organize:list'),
   createProject: name => ipcRenderer.invoke('organize:createProject', name),

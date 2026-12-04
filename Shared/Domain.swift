@@ -384,6 +384,10 @@ nonisolated struct Recording: Identifiable, Equatable, Codable {
     var transcript: String?
     var segments: [Segment] = []
     var transcribedBy: String?
+    /// 长录音边转边存时为 true。新记录用 transcriptRun。读旧库时仍认这个字段。
+    var transcriptPartial: Bool?
+    /// 没转完时的状态：open 下次打开接着转，paused 用户取消，failed 上次失败。
+    var transcriptRun: String?
     /// 说话人的名字，下标对应 Segment.speaker。
     var speakers: [String] = []
     var rewrites: [Rewrite] = []
@@ -501,13 +505,32 @@ nonisolated struct Recording: Identifiable, Equatable, Codable {
 
     var isAnalyzed: Bool { summary != nil }
 
+    /// 没转完的文字稿。旧的 transcriptPartial 当作 open。
+    var transcriptRunState: String? {
+        if let transcriptRun, ["open", "paused", "failed"].contains(transcriptRun) { return transcriptRun }
+        return transcriptPartial == true ? "open" : nil
+    }
+
+    /// 接着转时丢掉最后一句，从它的开始时间重识。前面的句子保留。
+    static func resumePoint(_ segments: [Segment]) -> (kept: [Segment], from: TimeInterval) {
+        guard let last = segments.last, last.start.isFinite, last.start >= 0 else { return ([], 0) }
+        return (Array(segments.dropLast()), last.start)
+    }
+
+    func transcriptStatus(active: Bool) -> String? {
+        guard transcriptRunState != nil else { return nil }
+        if active { return String(localized: "转写中") }
+        guard let last = segments.last else { return String(localized: "转写未完成") }
+        return String(localized: "转写未完成 · 已转到 \(clock(last.start))")
+    }
+
     init(id: UInt32, size: UInt32, date: Date?, duration: TimeInterval, onDevice: Bool = false, inProgress: Bool = false) {
         self.id = id; self.size = size; self.date = date; self.duration = duration
         self.onDevice = onDevice; self.inProgress = inProgress
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, size, date, duration, title, titleEdited, tagsEdited, downloaded, onDevice, transcript, segments, transcribedBy, speakers, rewrites
+        case id, size, date, duration, title, titleEdited, tagsEdited, downloaded, onDevice, transcript, segments, transcribedBy, transcriptPartial, transcriptRun, speakers, rewrites
         case scene, sceneLocked, summary, sections, todos, tags, people, analyzedBy, starred, origin, source, project, translation, textOnly, marks, videos, typedInto, studyMode, study
     }
 
@@ -526,6 +549,8 @@ nonisolated struct Recording: Identifiable, Equatable, Codable {
         transcript = try c.decodeIfPresent(String.self, forKey: .transcript)
         segments = (try? c.decodeIfPresent([Segment].self, forKey: .segments)) ?? []
         transcribedBy = try c.decodeIfPresent(String.self, forKey: .transcribedBy)
+        transcriptPartial = (try? c.decodeIfPresent(Bool.self, forKey: .transcriptPartial)) ?? nil
+        transcriptRun = try? c.decodeIfPresent(String.self, forKey: .transcriptRun)
         speakers = (try? c.decodeIfPresent([String].self, forKey: .speakers)) ?? []
         rewrites = (try? c.decodeIfPresent([Rewrite].self, forKey: .rewrites)) ?? []
         scene = try? c.decodeIfPresent(Scene.self, forKey: .scene)
