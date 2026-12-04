@@ -93,6 +93,8 @@ final class BeanStore {
     }
     #if os(macOS)
     var liveProvisional: Segment?
+    /// 每一句实时字幕盖住的结束时间，用来在录完后找出没听到的空档。
+    @ObservationIgnored var liveCaptionEnds: [TimeInterval: TimeInterval] = [:]
     @ObservationIgnored var liveCaptionSession: UUID?
     var liveAssist = LiveTranscriptAssistState()
     @ObservationIgnored var liveAssistCursor = 0

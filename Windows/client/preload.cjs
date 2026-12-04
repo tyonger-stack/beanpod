@@ -101,7 +101,7 @@ contextBridge.exposeInMainWorld('beanpod', Object.freeze({
   exportNote: id => ipcRenderer.invoke('library:exportNote', id),
   exportAudio: id => ipcRenderer.invoke('library:exportAudio', id),
   armSystemCapture: armed => ipcRenderer.sendSync('capture:arm', armed),
-  saveCapture: (bytes, duration, mode, marks) => ipcRenderer.invoke('library:saveCapture', bytes, duration, mode, marks)
+  saveCapture: (bytes, duration, mode, marks, captions) => ipcRenderer.invoke('library:saveCapture', bytes, duration, mode, marks, captions)
 }));
 
 const CHANNEL = 'beanpod:bluetooth';

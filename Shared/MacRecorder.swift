@@ -138,6 +138,9 @@ extension BeanStore {
             elapsedBase = 0
             recordingSince = .now
             liveMarks = []; liveSegments = []; liveLevels = []; liveLevelTotal = 0
+            #if os(macOS)
+            liveCaptionEnds = [:]
+            #endif
             liveNote = captionNote
             #if os(macOS)
             macMicrophone = microphone
@@ -219,6 +222,7 @@ extension BeanStore {
                         if update?.committed == false {
                             if self.liveProvisional?.text != segment.text { self.liveProvisional = segment }
                         } else {
+                            self.liveCaptionEnds[chunk.start] = chunk.start + Double(chunk.samples.count) / 16000
                             self.liveSegments.append(segment)
                         }
                     }
@@ -267,6 +271,9 @@ extension BeanStore {
         let microphone = macMicrophone
         microphone?.stop()
         macMicrophone = nil
+        let captions = liveSegments
+        var captionEnds = liveCaptionEnds
+        let captionSink = microphone?.sink
         macCaptionSession = nil
         liveProvisional = nil
         macCaptionTask?.cancel()
@@ -298,14 +305,39 @@ extension BeanStore {
                 return
             }
             let before = Set(recordings.map(\.id))
-            // 开着「录完先问一句」时先不整理，等用户说留着再整理
-            importFile(mixed, consume: true, processNow: !settings.askKeep)
-            // 刚导进来的那一条：标上来源和重点标记，标题留空（先显示时间，整理完会自动起名）
+            #if os(macOS)
+            var rows = captions
+            if source == .mic, let captionSink, let update = captionSink.takeCaptionUpdate(final: true, maximumSeconds: 12, requireRawSpeech: false), !update.chunk.samples.isEmpty {
+                let text = try? await QwenASR.shared.transcribe(samples: update.chunk.samples, serverPath: settings.llamaServerPath, selection: settings.localASRModel)
+                if let text, !text.isEmpty, !Self.isFiller(text) {
+                    rows.append(Segment(start: update.chunk.start, text: applyVocabulary(text)))
+                    captionEnds[update.chunk.start] = update.chunk.start + Double(update.chunk.samples.count) / 16000
+                }
+            }
+            let duration = Double((try? QwenASR.loadMono16k(mixed))?.count ?? 0) / 16000
+            let plan = Self.liveCaptionPlan(segments: rows, ends: captionEnds, duration: duration)
+            let keepLive = source == .mic && plan.useLive
+            #else
+            let keepLive = false
+            #endif
+            // 开着「录完先问一句」时先不整理，等用户说留着再整理。麦克风实时字幕够完整时直接留下，不再整段重转。
+            importFile(mixed, consume: true, processNow: !settings.askKeep && !keepLive)
             if let i = recordings.firstIndex(where: { !before.contains($0.id) }) {
                 recordings[i].origin = Self.deviceShort + " · " + source.storedName
                 recordings[i].title = nil
                 recordings[i].marks = marks.filter { $0 <= recordings[i].duration + 1 }
+                #if os(macOS)
+                if keepLive {
+                    recordings[i].segments = plan.segments
+                    recordings[i].transcript = plan.segments.map(\.text).joined(separator: "\n")
+                    recordings[i].transcribedBy = "实时字幕"
+                    saveLibrary()
+                    if !plan.gaps.isEmpty { await fillMacCaptionGaps(id: recordings[i].id, gaps: plan.gaps) }
+                    if !settings.askKeep { adoptLiveTranscript(recordings[i].id) }
+                } else { saveLibrary() }
+                #else
                 saveLibrary()
+                #endif
                 addLog("Mac 录音结束（\(source.name)）：\(Int(recordings[i].duration)) 秒，\(marks.count) 个标记")
                 if settings.askKeep { offerKeep(id: recordings[i].id, seconds: recordings[i].duration, from: Self.thisDevice, onMac: true) }
             }
@@ -327,5 +359,61 @@ extension BeanStore {
         }
         return out
     }
+
+    #if os(macOS)
+    /// 实时字幕盖住了大部分时间就留下。超过 8 秒的空洞记下来，空洞超过整段的四分之一才放弃、改走整段转写。
+    static func liveCaptionPlan(segments: [Segment], ends: [TimeInterval: TimeInterval], duration: TimeInterval) -> (useLive: Bool, segments: [Segment], gaps: [(TimeInterval, TimeInterval)]) {
+        let rows: [(start: TimeInterval, end: TimeInterval, text: String)] = segments.compactMap { segment in
+            let text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard segment.start.isFinite, segment.start >= 0, !text.isEmpty else { return nil }
+            let end = ends[segment.start].map { $0 > segment.start ? $0 : segment.start } ?? segment.start
+            return (segment.start, end, text)
+        }.sorted { $0.start < $1.start }
+        guard !rows.isEmpty, duration > 0 else { return (false, [], []) }
+        var gaps: [(TimeInterval, TimeInterval)] = []
+        var cursor = 0.0
+        for row in rows {
+            if row.start - cursor > 8 { gaps.append((cursor, row.start)) }
+            cursor = max(cursor, row.end)
+        }
+        if duration - cursor > 8 { gaps.append((cursor, duration)) }
+        let missing = gaps.reduce(0.0) { $0 + ($1.1 - $1.0) }
+        let useLive = missing / duration < 0.25
+        return (useLive, rows.map { Segment(start: $0.start, text: $0.text) }, useLive ? gaps : [])
+    }
+
+    func fillMacCaptionGaps(id: UInt32, gaps: [(TimeInterval, TimeInterval)]) async {
+        guard let samples = try? QwenASR.loadMono16k(wavURL(id)) else { return }
+        let server = settings.llamaServerPath, selection = settings.localASRModel
+        var extra: [Segment] = []
+        for gap in gaps where gap.1 - gap.0 > 8 {
+            let start = max(0, Int((gap.0 * 16000).rounded()))
+            let end = min(samples.count, Int((gap.1 * 16000).rounded()))
+            guard end - start > 16000 * 8 else { continue }
+            let piece = Array(samples[start..<end])
+            for range in QwenASR.sentenceChunks(piece) {
+                let slice = Array(piece[range])
+                guard Self.hasSpeech(slice) else { continue }
+                guard let text = try? await QwenASR.shared.transcribe(samples: slice, serverPath: server, selection: selection),
+                      !text.isEmpty, !Self.isFiller(text) else { continue }
+                extra.append(Segment(start: gap.0 + Double(range.lowerBound) / 16000, text: applyVocabulary(text)))
+            }
+        }
+        guard !extra.isEmpty, let i = index(id) else { return }
+        let merged = (recordings[i].segments + extra).sorted { $0.start < $1.start }
+        recordings[i].segments = merged
+        recordings[i].transcript = merged.map(\.text).joined(separator: "\n")
+        saveLibrary()
+    }
+
+    /// 实时字幕已经是文字稿。长录音只在后台补说话人，不再把整段重听一遍。
+    func adoptLiveTranscript(_ id: UInt32) {
+        guard let recording = recordings.first(where: { $0.id == id }), recording.transcribedBy == "实时字幕" else { return }
+        if settings.speakerDiarizationEnabled, recording.duration > 600, recording.segments.allSatisfy({ $0.speaker == nil }) {
+            scheduleSpeakerFollowUp(id)
+        }
+        if settings.autoProcess { process(id) }
+    }
+    #endif
 
 }

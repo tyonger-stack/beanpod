@@ -853,7 +853,12 @@ extension BeanStore {
         liveCaptionSession = streaming ? captionSession : nil
         liveProvisional = nil
         #endif
-        if reset { liveSegments = []; liveLevels = []; liveLevelTotal = 0 }
+        if reset {
+            liveSegments = []; liveLevels = []; liveLevelTotal = 0
+            #if os(macOS)
+            liveCaptionEnds = [:]
+            #endif
+        }
         livePending = 0
         liveNote = nil
         liveActive = true

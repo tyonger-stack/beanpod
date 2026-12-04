@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { fillSpeakers, hasSpeech, isFiller, longRecordingSeconds, mergeResume, resumePoint, sentenceChunks, serialQueue } from './long-transcription.mjs';
+import { fillSpeakers, hasSpeech, isFiller, liveCaptionPlan, longRecordingSeconds, mergeResume, resumePoint, sentenceChunks, serialQueue } from './long-transcription.mjs';
 import { RecordingLibrary } from '../library/index.mjs';
 import { runTool } from '../workbench/tools.mjs';
 
@@ -73,6 +73,19 @@ test('a tool started with lowered priority runs below normal', { skip: process.p
   }
   const normal = await runTool(process.execPath, ['-e', 'console.log(require("os").getPriority())'], { timeout: 30000 });
   assert.equal(Number(normal.trim()), os.constants.priority.PRIORITY_NORMAL);
+});
+
+test('live captions stay when the holes are small and are discarded when the holes dominate', () => {
+  const covered = liveCaptionPlan([
+    { start: 0, end: 20, text: '开场' },
+    { start: 21, end: 50, text: '讨论' },
+    { start: 70, end: 100, text: '结尾' },
+  ], 100);
+  assert.equal(covered.useLive, true);
+  assert.deepEqual(covered.gaps, [{ start: 50, end: 70 }]);
+  const skipped = liveCaptionPlan([{ start: 0, end: 10, text: '只有开头' }], 100);
+  assert.equal(skipped.useLive, false);
+  assert.equal(skipped.gaps.length, 0);
 });
 
 test('continuing a transcript redoes the last sentence and keeps the earlier ones', () => {

@@ -2,6 +2,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { normalizeAudio, pcm16kMonoWav } from './audio.mjs';
+import { findTool, runTool } from '../workbench/tools.mjs';
 import { runMultimodal } from './multimodal.mjs';
 import { alignSpeakerLabels, speakerWindows } from './speaker-diarization.mjs';
 import { encodeWav, readMonoPCM } from '../client/pcm-wav.mjs';
@@ -55,6 +56,29 @@ async function loadSamples(file, directory, signal) {
   const { samples, rate } = readMonoPCM(await readFile(audio));
   if (rate !== sampleRate || !samples.length) throw new Error('音频时长无效');
   return samples;
+}
+
+const captionGapSeconds = 8;
+
+export function liveCaptionPlan(segments, duration) {
+  const rows = (Array.isArray(segments) ? segments : []).flatMap(segment => {
+    const start = Number(segment?.start);
+    const text = typeof segment?.text === 'string' ? segment.text.trim() : '';
+    if (!Number.isFinite(start) || start < 0 || !text) return [];
+    const end = Number(segment.end);
+    return [{ start, end: Number.isFinite(end) && end > start ? end : start, text, ...(typeof segment.clean === 'string' && segment.clean ? { clean: segment.clean } : {}) }];
+  }).sort((left, right) => left.start - right.start);
+  if (!rows.length || !(duration > 0)) return { useLive: false, segments: [], gaps: [] };
+  const gaps = [];
+  let cursor = 0;
+  for (const row of rows) {
+    if (row.start - cursor > captionGapSeconds) gaps.push({ start: cursor, end: row.start });
+    cursor = Math.max(cursor, row.end);
+  }
+  if (duration - cursor > captionGapSeconds) gaps.push({ start: cursor, end: duration });
+  const missing = gaps.reduce((sum, gap) => sum + gap.end - gap.start, 0);
+  const useLive = missing / duration < 0.25;
+  return { useLive, segments: rows, gaps: useLive ? gaps : [] };
 }
 
 export function resumePoint(segments) {
@@ -115,6 +139,30 @@ export function serialQueue() {
 export async function speakerTimeline(file, { signal, runtimeResources } = {}) {
   const parsed = await speakerWindows(file, { signal, runtimeResources, priority: os.constants.priority.PRIORITY_BELOW_NORMAL });
   return parsed?.windows?.length ? parsed : null;
+}
+
+export async function fillCaptionGaps(file, segments, gaps, config, { signal } = {}) {
+  const merged = segments.map(segment => ({ ...segment }));
+  if (!gaps?.length) return merged;
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'beanpod-caption-gaps-'));
+  try {
+    const ffmpeg = await findTool('ffmpeg');
+    for (const gap of gaps) {
+      signal?.throwIfAborted();
+      const length = gap.end - gap.start;
+      if (!(length > captionGapSeconds)) continue;
+      const clip = path.join(directory, `gap-${merged.length}.wav`);
+      await runTool(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-ss', String(gap.start), '-t', String(length), '-i', file, '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', clip], { signal, timeout: 120000 });
+      try {
+        const piece = await transcribeBySentences(clip, config, { signal });
+        for (const segment of piece.segments) merged.push({ ...segment, start: gap.start + segment.start, end: gap.start + (segment.end ?? segment.start) });
+      } catch (error) {
+        if (signal?.aborted) throw error;
+      }
+    }
+  } finally { await rm(directory, { recursive: true, force: true }); }
+  merged.sort((left, right) => left.start - right.start);
+  return merged;
 }
 
 export function fillSpeakers(segments, timeline) {

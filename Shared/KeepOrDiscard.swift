@@ -45,7 +45,12 @@ extension BeanStore {
         justRecorded = nil
         addLog("留着这条录音：\(j.id)")
         if j.onMac {
+            #if os(macOS)
+            if recordings.first(where: { $0.id == j.id })?.transcribedBy == "实时字幕" { adoptLiveTranscript(j.id) }
+            else if settings.autoProcess { process(j.id) }
+            #else
             if settings.autoProcess { process(j.id) }
+            #endif
         } else if settings.autoDownload, link == .ready {
             // 和以前录完之后一样：重新列一遍，把没下载的拉下来
             pullWhenListed = true

@@ -6,6 +6,14 @@ import { createKeepCard } from './keep-card.mjs';
 
 const names = { microphone: '这台电脑的麦克风', system: '电脑里的声音', both: '麦克风 + 电脑声音', device: '密盒', xiaomi: '小米遥控器' };
 const active = phase => phase === 'recording' || phase === 'paused';
+const acceptingCaptions = phase => active(phase) || phase === 'saving';
+function wavDuration(bytes) {
+  if (!bytes || bytes.byteLength < 44) return 0;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const rate = view.getUint32(24, true);
+  const dataBytes = view.getUint32(40, true);
+  return rate && dataBytes >= 2 ? dataBytes / (rate * 2) : 0;
+}
 const elapsed = clock => clock.seconds + (clock.since === null ? 0 : (performance.now() - clock.since) / 1000);
 const newClock = () => ({ seconds: 0, since: null });
 function setClock(clock, running) {
@@ -49,12 +57,13 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
     if (session.liveEnabled) { session.note = '正在准备字幕…'; warmLive(); pumpLive(session); }
     else session.captionQueue = [];
   }
-  function appendTranscript(session, result, start, boundary) {
-    if (!active(session.phase)) return;
+  function appendTranscript(session, result, start, boundary, clipSeconds) {
+    if (!acceptingCaptions(session.phase)) return;
+    const clipEnd = start + (clipSeconds > 0 ? clipSeconds : 0);
     const append = segment => { segment.boundary = boundary; return session.assistance ? session.assistance.append(segment) : session.segments.push(segment); };
     session.segments ||= [];
-    if (result.segments?.length) result.segments.forEach(segment => append({ ...segment, start: start + segment.start, ...(Number.isFinite(segment.end) ? { end: start + segment.end } : {}), ...(Array.isArray(segment.words) ? { words: segment.words.map(word => ({ ...word, start: start + word.start, end: start + word.end })) } : {}) }));
-    else if (result.text) append({ start, text: result.text });
+    if (result.segments?.length) result.segments.forEach(segment => append({ ...segment, start: start + segment.start, end: Number.isFinite(segment.end) ? start + segment.end : clipEnd, ...(Array.isArray(segment.words) ? { words: segment.words.map(word => ({ ...word, start: start + word.start, end: start + word.end })) } : {}) }));
+    else if (result.text) append({ start, end: clipEnd, text: result.text });
     if (result.speakers) session.speakers = result.speakers;
     render();
   }
@@ -77,16 +86,16 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
     pumpLive(session);
   }
   function pumpLive(session) {
-    if (session.captionBusy || !session.captionQueue?.length || !active(session.phase)) return;
+    if (session.captionBusy || !session.captionQueue?.length || !acceptingCaptions(session.phase)) return;
     const job = session.captionQueue.shift();
     session.captionBusy = true;
     session.note = '正在实时转写…';
     void api.liveTranscribe(job.bytes, false, job.asrPrepared === true).then(result => {
-      if (!active(session.phase)) return;
+      if (!acceptingCaptions(session.phase)) return;
       if (!job.committed && job.phrase !== (session.captionPhrase || 0)) return;
       if (job.committed) {
         session.provisional = null;
-        appendTranscript(session, result, job.start, job.boundary);
+        appendTranscript(session, result, job.start, job.boundary, wavDuration(job.bytes));
       } else {
         const text = captionText(result);
         if (text) session.provisional = { start: job.start, text, boundary: job.boundary };
@@ -166,11 +175,24 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
     if (local.recorder.state !== 'inactive') local.recorder.stop();
     void local.audio.close();
   }
+  function savedCaptions(session) {
+    return (session.segments || []).flatMap(segment => {
+      const text = typeof segment?.text === 'string' ? segment.text.trim() : '';
+      if (!text || !Number.isFinite(segment.start)) return [];
+      return [{ start: segment.start, ...(Number.isFinite(segment.end) ? { end: segment.end } : {}), text, ...(segment.clean ? { clean: segment.clean } : {}) }];
+    });
+  }
+  async function drainLive(session) {
+    const deadline = performance.now() + 120000;
+    while ((session.captionBusy || session.captionQueue?.length) && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100));
+  }
   async function save(session) {
     session.phase = 'saving';
     render();
+    await drainLive(session);
     let item;
-    try { item = await api.saveCapture(session.bytes, session.clock.seconds, session.mode, session.marks); }
+    const captions = session.mode === 'microphone' || session.mode === 'xiaomi' ? savedCaptions(session) : null;
+    try { item = await api.saveCapture(session.bytes, session.clock.seconds, session.mode, session.marks, captions); }
     catch (error) {
       session.phase = 'retry'; render();
       status('录音保存失败，可重试：' + error.message);

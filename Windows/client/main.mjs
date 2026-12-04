@@ -15,7 +15,7 @@ import os from 'node:os';
 import { installDeviceController } from './device-controller.mjs';
 import { randomUUID } from 'node:crypto';
 import { runQwenDiarization, runSpeakerRelabel, validateSpeakerCount } from '../local/speaker-diarization.mjs';
-import { fillSpeakers, longRecordingSeconds, mergeResume, resumePoint, serialQueue, speakerTimeline, transcribeBySentences } from '../local/long-transcription.mjs';
+import { fillCaptionGaps, fillSpeakers, liveCaptionPlan, longRecordingSeconds, mergeResume, resumePoint, serialQueue, speakerTimeline, transcribeBySentences } from '../local/long-transcription.mjs';
 import { transcribeFile, analyzeTranscript, testModel } from '../cloud/index.mjs';
 import { localizeDialog, translateUI, resolveLanguage } from './i18n-core.mjs';
 import { registerGetSeed } from '../getseed/main.mjs';
@@ -100,6 +100,7 @@ assets.set('/app-menu.mjs',path.join(here,'app-menu.mjs'));
 for (const name of ['window-chrome.mjs','window-chrome.css','native-shell.mjs','native-shell.css','dictation.css','library-native.css']) assets.set('/'+name,path.join(here,name));
 for (const name of ['notch.html','notch.css','notch.mjs','notch-bridge.mjs','remote-navigation.mjs','xiaomi-back.mjs']) assets.set('/'+name,path.join(here,name));
 assets.set('/device-file-identity.mjs',path.join(here,'device-file-identity.mjs'));
+assets.set('/transcript-run.mjs',path.join(here,'transcript-run.mjs'));
 assets.set('/link/index.mjs',path.join(here,'../link/index.mjs'));
 protocol.registerSchemesAsPrivileged([{ scheme: 'beanpod', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 let window;
@@ -868,14 +869,27 @@ async function registerIPC() {
     await library.exportAudio(idValue(id), result.filePath);
     return true;
   });
-  handle('library:saveCapture', async (bytes, duration, mode = 'microphone', marks = []) => {
+  handle('library:saveCapture', async (bytes, duration, mode = 'microphone', marks = [], captions = null) => {
     if (!['microphone', 'system', 'both', 'xiaomi'].includes(mode)) throw new Error('Invalid capture source');
     if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > 256 * 1024 * 1024 || !Number.isFinite(duration) || duration < 0) throw new Error('Invalid recording');
+    const plan = (mode === 'microphone' || mode === 'xiaomi') && Array.isArray(captions) ? liveCaptionPlan(captions, duration) : { useLive: false, segments: [], gaps: [] };
     const dir = await mkdtemp(path.join(os.tmpdir(), 'beanpod-capture-'));
     try {
       const source = path.join(dir, 'recording.wav');
       await writeFile(source, bytes);
-      const item = await library.importAudio(source, { title: `${({ microphone: '麦克风', system: '系统声音', both: '麦克风与系统声音', xiaomi: '小米遥控器' })[mode]}录音 ${new Date().toLocaleString()}`, duration, origin: mode, marks });
+      const title = `${({ microphone: '麦克风', system: '系统声音', both: '麦克风与系统声音', xiaomi: '小米遥控器' })[mode]}录音 ${new Date().toLocaleString()}`;
+      let item = await library.importAudio(source, { title, duration, origin: mode, marks, ...(plan.useLive ? { transcript: plan.segments.map(segment => segment.text).join('\n'), segments: plan.segments, transcribedBy: '实时字幕' } : {}) });
+      if (plan.useLive && plan.gaps.length) {
+        try {
+          const config = await getASRConfig();
+          const filled = await fillCaptionGaps(await library.audioPath(item.id), plan.segments, plan.gaps, config);
+          item = await library.update(item.id, { transcript: filled.map(segment => segment.text).join('\n'), segments: filled });
+        } catch { /* 空档没补上时，已经听到的字幕仍然留着。 */ }
+      }
+      if (plan.useLive && preferences.qwenSpeakerDiarization === true && Number(item.duration) > longRecordingSeconds) {
+        const config = await getASRConfig().catch(() => null);
+        if (config?.provider === 'qwen-asr') scheduleSpeakerLabels(item.id, config);
+      }
       return { ...item, askKeep: preferences.askKeep };
     } finally { await rm(dir, { recursive: true, force: true }); }
   });

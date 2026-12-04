@@ -350,8 +350,9 @@ export class RecordingLibrary {
     });
   }
 
-  async importAudio(sourcePath, { title = path.basename(sourcePath), duration = 0, origin = '导入', recordedAt = null, marks = [], cardDevice, cardFile, inboxPending = false, transcript, rawTranscript, typedInto } = {}) {
-    if ([transcript, rawTranscript, typedInto].some(value => value !== undefined && typeof value !== 'string')) throw new Error('Invalid dictation metadata');
+  async importAudio(sourcePath, { title = path.basename(sourcePath), duration = 0, origin = '导入', recordedAt = null, marks = [], cardDevice, cardFile, inboxPending = false, transcript, segments, transcribedBy, rawTranscript, typedInto } = {}) {
+    if ([transcript, rawTranscript, typedInto, transcribedBy].some(value => value !== undefined && typeof value !== 'string')) throw new Error('Invalid dictation metadata');
+    if (segments !== undefined && (!Array.isArray(segments) || !segments.every((segment, index, all) => segment && Number.isFinite(segment.start) && segment.start >= 0 && (index === 0 || segment.start >= all[index - 1].start) && typeof segment.text === 'string' && (segment.end == null || Number.isFinite(segment.end) && segment.end >= segment.start)))) throw new Error('Invalid segments');
     if (!path.isAbsolute(sourcePath)) throw new Error('Audio path must be absolute');
     if (typeof title !== 'string' || typeof origin !== 'string' || !Number.isFinite(duration) || duration < 0) throw new Error('Invalid audio metadata');
     if (recordedAt !== null && (!Number.isFinite(recordedAt) || !Number.isFinite(new Date(recordedAt).getTime()))) throw new Error('Invalid recording date');
@@ -362,7 +363,7 @@ export class RecordingLibrary {
     const info = await regularFile(sourcePath);
     if (info.size > 0xffffffff) throw new Error('Audio exceeds Mac library size limit');
     return this.mutate(async (records, root) => {
-      const record = await this.newRecord(records, root, { title, duration, origin, textOnly: false, ...(transcript === undefined ? {} : { transcript }), ...(rawTranscript === undefined ? {} : { rawTranscript }), ...(typedInto === undefined ? {} : { typedInto }), ...(inboxPending ? {inboxPending:true} : {}), marks: [...marks], ...(cardDevice === undefined ? {} : { cardDevice, cardFile }), ...(recordedAt === null ? {} : { date: (recordedAt - epoch) / 1000 }) });
+      const record = await this.newRecord(records, root, { title, duration, origin, textOnly: false, ...(transcript === undefined ? {} : { transcript }), ...(segments === undefined ? {} : { segments }), ...(transcribedBy === undefined ? {} : { transcribedBy }), ...(rawTranscript === undefined ? {} : { rawTranscript }), ...(typedInto === undefined ? {} : { typedInto }), ...(inboxPending ? {inboxPending:true} : {}), marks: [...marks], ...(cardDevice === undefined ? {} : { cardDevice, cardFile }), ...(recordedAt === null ? {} : { date: (recordedAt - epoch) / 1000 }) });
       record.audioFile = `${record.id}${extension}`;
       await fs.copyFile(sourcePath, path.join(root, record.audioFile), constants.COPYFILE_EXCL);
       record.size = (await fs.stat(path.join(root, record.audioFile))).size;
