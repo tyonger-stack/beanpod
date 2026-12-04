@@ -85,6 +85,14 @@ final class NotchPanel {
         }
         place()
         if visible { w.orderFrontRegardless() }
+        // 启动瞬间屏幕几何可能还没就绪：过一秒再量一次，切回前台时也重量一次，免得一次误判留到下次屏幕参数变化
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            self?.place()
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.place() }
+        }
     }
 
     func setVisible(_ on: Bool) {
@@ -97,9 +105,17 @@ final class NotchPanel {
     func place() {
         let notched = NSScreen.screens.first { $0.safeAreaInsets.top > 0 }
         screen = notched ?? NSScreen.main ?? NSScreen.screens.first
-        if let s = notched, let left = s.auxiliaryTopLeftArea, let right = s.auxiliaryTopRightArea {
-            hasNotch = true
-            notchSize = CGSize(width: s.frame.width - left.width - right.width, height: s.safeAreaInsets.top)
+        if let s = notched {
+            // 高度永远按刘海让位。辅助区偶尔拿不到（启动瞬间、显示器重排），这时只把宽度退回胶囊，
+            // 高度不能退回菜单栏厚度，否则内容会钻到刘海下面被盖住。
+            let height = s.safeAreaInsets.top
+            if let left = s.auxiliaryTopLeftArea, let right = s.auxiliaryTopRightArea {
+                hasNotch = true
+                notchSize = CGSize(width: s.frame.width - left.width - right.width, height: height)
+            } else {
+                hasNotch = false
+                notchSize = CGSize(width: 0, height: height)
+            }
         } else {
             hasNotch = false
             notchSize = CGSize(width: 0, height: NSStatusBar.system.thickness)
