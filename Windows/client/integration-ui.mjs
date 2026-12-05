@@ -7,20 +7,49 @@ export function installIntegrationUI(ui, api = window.workbench) {
   modal.append(title, body, message, button('关闭', () => modal.close())); document.body.append(modal);
   let polling;
   modal.addEventListener('close', () => { clearInterval(polling); polling = undefined; });
-  const act = async (target, work) => { target.disabled = true; message.textContent = ''; try { await work(); } catch (error) { message.textContent = error.message; } finally { target.disabled = false; } };
+  const act = async (target, work) => { target.disabled = true; message.textContent = ''; try { await work(); } catch (error) { message.textContent = String(error?.message || '').replace(/^Error invoking remote method '[^']+': Error:\s*/, ''); } finally { target.disabled = false; } };
+  function feishuStep(text) {
+    if (text.includes('还没有安装飞书命令行工具') || text.includes('未找到 lark-cli')) return { copy: '还没有安装飞书命令行工具。', label: '下载安装', method: 'installLark', pending: '正在下载安装…', done: '已经安装。' };
+    if (text.includes('还没配置') || text.includes('not configured')) return { copy: '飞书命令行工具已经装好，还没配置。', label: '去配置', method: 'configureLark', pending: '正在打开飞书配置页面，在浏览器里确认后回到这里。', done: '已经配置。' };
+    if (text.includes('还没授权') || text.includes('not logged in') || text.includes('resolvable open_id')) return { copy: '应用已经配置好，还差用飞书账号授权。', label: '去登录', method: 'loginLark', pending: '正在打开飞书授权页面，在浏览器里确认后回到这里。', done: '已经授权。' };
+    return null;
+  }
   async function showMinutes() {
-    title.textContent = '飞书妙记'; body.replaceChildren(); message.textContent = '正在读取飞书妙记…'; modal.showModal();
+    title.textContent = '飞书妙记'; body.replaceChildren(); message.textContent = '正在读取飞书妙记…'; if (!modal.open) modal.showModal();
     try {
       const items = await invoke('minutes'); message.textContent = items.length ? '导入会从已授权的飞书账号下载所选录音；无音频权限时导入文字稿。' : '最近 30 天没有找到妙记。';
       for (const item of items) {
         const row = node('div', '', { className: 'row' }); row.append(node('span', `${item.title} · ${Math.round(item.duration)} 秒`));
         const importButton = button(item.imported ? '已导入' : '导入', () => act(importButton, async () => {
           const result = await invoke('pullMinute', item.token); importButton.textContent = '已导入'; item.imported = result.id;
-          await ui.refresh(); document.dispatchEvent(new CustomEvent('beanpod-imported', { detail: { id: result.id } })); message.textContent = result.textOnly ? '已导入文字稿。飞书未提供音频。' : '录音已导入。';
+          const process = result.imported && result.textOnly === false;
+          await ui.refresh(); document.dispatchEvent(new CustomEvent('beanpod-imported', { detail: { id: result.id, ...(process ? { process: true } : {}) } })); message.textContent = result.textOnly ? '已导入文字稿。飞书未提供音频。' : process ? '录音已导入，正在自动转写整理。' : '录音已导入。';
         }).then(() => { importButton.disabled = Boolean(item.imported); }));
         importButton.disabled = Boolean(item.imported); row.append(importButton); body.append(row);
       }
-    } catch (error) { message.textContent = error.message; }
+    } catch (error) {
+      const text = String(error?.message || '').replace(/^Error invoking remote method '[^']+': Error:\s*/, '');
+      const step = feishuStep(text);
+      if (step) {
+        const action = button(step.label, () => act(action, async () => {
+          message.textContent = step.pending;
+          await invoke(step.method);
+          if (step.method === 'configureLark') {
+            message.textContent = '配置完成。正在打开飞书授权页面，请用飞书账号确认。';
+            await invoke('loginLark');
+          }
+          message.textContent = step.method === 'configureLark' ? '已经授权。' : step.done;
+          await showMinutes();
+        }));
+        const row = node('div', '', { className: 'row' });
+        row.style.display = 'flex'; row.style.alignItems = 'center'; row.style.gap = '12px';
+        row.append(node('span', step.copy), action);
+        body.replaceChildren(row);
+        message.textContent = '';
+        return;
+      }
+      message.textContent = text;
+    }
   }
   const minutesButton = button('飞书妙记', () => showMinutes()); minutesButton.id = 'feishu-minutes';
   ui.$('import-note')?.after(minutesButton);
@@ -63,6 +92,6 @@ export function installIntegrationUI(ui, api = window.workbench) {
     };
     await refresh(); polling = setInterval(refresh, 3000);
   }); jobsButton.id = 'video-jobs'; minutesButton.after(jobsButton);
-  api.onShortcut(event => { if (event?.type === 'feishuImported') { void ui.refresh(); document.dispatchEvent(new CustomEvent('beanpod-imported', { detail: { id: event.id } })); } else if (event?.type === 'feishuSyncError') ui.status(event.message); });
+  api.onShortcut(event => { if (event?.type === 'feishuImported') { void ui.refresh(); document.dispatchEvent(new CustomEvent('beanpod-imported', { detail: { id: event.id, ...(event.process === true ? { process: true } : {}) } })); } else if (event?.type === 'feishuSyncError') ui.status(event.message); });
   return { showMinutes };
 }

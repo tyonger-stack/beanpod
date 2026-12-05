@@ -81,6 +81,19 @@ export function liveCaptionPlan(segments, duration) {
   return { useLive, segments: rows, gaps: useLive ? gaps : [] };
 }
 
+/** 预热阶段不送实时识别。保存时把 0…warmupUntil 当作必须补上的空档。 */
+export function withWarmupGap(plan, warmupUntil, duration) {
+  if (!plan?.useLive) return plan;
+  const warmup = Number(warmupUntil);
+  const total = Number(duration);
+  if (!(warmup > 0.4) || !(total > warmup)) return plan;
+  const end = Math.min(warmup, total);
+  const gaps = Array.isArray(plan.gaps) ? plan.gaps.map(gap => ({ ...gap })) : [];
+  const covered = gaps.some(gap => gap.start <= 0.05 && gap.end >= end - 0.05);
+  if (!covered) gaps.unshift({ start: 0, end, force: true });
+  return { ...plan, gaps };
+}
+
 export function resumePoint(segments) {
   if (!Array.isArray(segments) || !segments.length) return { kept: [], from: 0 };
   const from = Number(segments[segments.length - 1]?.start);
@@ -150,7 +163,7 @@ export async function fillCaptionGaps(file, segments, gaps, config, { signal } =
     for (const gap of gaps) {
       signal?.throwIfAborted();
       const length = gap.end - gap.start;
-      if (!(length > captionGapSeconds)) continue;
+      if (!(length > 0.4) || (!(length > captionGapSeconds) && gap.force !== true)) continue;
       const clip = path.join(directory, `gap-${merged.length}.wav`);
       await runTool(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-ss', String(gap.start), '-t', String(length), '-i', file, '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', clip], { signal, timeout: 120000 });
       try {

@@ -1,5 +1,5 @@
 const { contextBridge, ipcRenderer } = require('electron');
-const workbenchActions = new Set(['notchState','find','ask','read','files','link','login','loginClear','exportAudio','source','clipboard','minutes','pullMinute','video','jobs','openJob','connect','http','dictation','dictationText','dictationHUD','dictationHistory','polishDictation','promoteDictation','recordingStatus','prefs','migrate','inbox']);
+const workbenchActions = new Set(['notchState','find','ask','read','files','link','login','loginClear','exportAudio','source','clipboard','minutes','pullMinute','installLark','configureLark','loginLark','video','jobs','openJob','connect','http','dictation','dictationText','dictationHUD','dictationHistory','polishDictation','promoteDictation','recordingStatus','prefs','migrate','inbox']);
 contextBridge.exposeInMainWorld('workbench', Object.freeze({
   invoke: (action,...args) => {
     if (!workbenchActions.has(action)) throw new Error('未知操作');
@@ -101,7 +101,7 @@ contextBridge.exposeInMainWorld('beanpod', Object.freeze({
   exportNote: id => ipcRenderer.invoke('library:exportNote', id),
   exportAudio: id => ipcRenderer.invoke('library:exportAudio', id),
   armSystemCapture: armed => ipcRenderer.sendSync('capture:arm', armed),
-  saveCapture: (bytes, duration, mode, marks, captions) => ipcRenderer.invoke('library:saveCapture', bytes, duration, mode, marks, captions)
+  saveCapture: (bytes, duration, mode, marks, captions, warmupUntil) => ipcRenderer.invoke('library:saveCapture', bytes, duration, mode, marks, captions, warmupUntil)
 }));
 
 const CHANNEL = 'beanpod:bluetooth';

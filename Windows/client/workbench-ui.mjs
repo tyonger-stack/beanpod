@@ -422,7 +422,7 @@ async function afterImport(response, revision) {
     const sameDraft = ui.state.editRevision === revision && !ui.state.saving;
     if(sameDraft)ui.state.dirty=false;
     await ui.refresh(sameDraft ? items[0].id : undefined);
-    for (const item of items) queue(item.id);
+    for (const item of items) acceptImported(item);
   }
   ui.status(
     [items.length ? "已导入 " + items.length + " 条资料。" : "", ...errors]
@@ -524,7 +524,10 @@ async function readInbox() {
   const next=(await invoke("inbox")).filter(id=>!received.has(id));
   if(!next.length)return;
   await ui.refresh();
-  for(const id of next){received.add(id);queue(id);}
+  for (const id of next) {
+    received.add(id);
+    acceptImported(ui.state.items.find(item => item.id === id) || { id });
+  }
 }
 let running = false,
   activeId;
@@ -566,17 +569,16 @@ async function drain() {
         if(!record.transcript?.trim() && !record.audioAvailable)throw new Error("资料缺少可读取的音频或文字稿。");
         const run = transcriptRunOf(record);
         const tasks = [];
+        let closed = false;
         if ((!record.transcript?.trim() || run) && record.audioAvailable)
           tasks.push("transcribe");
-        if (!run && (tasks.length || record.transcript?.trim()) && !record.summary)
-          tasks.push("analyze");
-        else if (run && !record.summary) tasks.push("analyze");
         for (const task of tasks) {
           active.phase=task;
           notifyQueue();
           if (task === "transcribe") { ui.state.transcribingId = id; document.dispatchEvent(new CustomEvent("beanpod-transcript-mark")); }
-          ui.status(task === "transcribe" ? "正在转写…" : "正在自动整理…");
-          const token = await api.runCloud(id, task, task === "transcribe" && run ? { resume: true } : undefined);
+          ui.status("正在转写…");
+          const token = await api.runCloud(id, task, run ? { resume: true } : undefined);
+          if (token == null) { closed = true; break; }
           if (
             ui.state.selected?.id === id &&
             (ui.state.saving || ui.state.dirty)
@@ -585,6 +587,21 @@ async function drain() {
             throw new Error("正文正在编辑，已保留草稿。");
           }
           await api.applyCloud(token);
+        }
+        if (closed) break;
+        const latest = tasks.length ? await api.get(id) : record;
+        if ((latest.transcript || "").trim().length >= 8 && !transcriptRunOf(latest) && !(latest.summary || "").trim()) {
+          active.phase = "analyze";
+          notifyQueue();
+          ui.status("正在自动整理…");
+          const token = await api.runCloud(id, "analyze");
+          if (token == null) break;
+          if (ui.state.selected?.id === id && (ui.state.saving || ui.state.dirty)) {
+            await api.cancelCloud();
+            throw new Error("正文正在编辑，已保留草稿。");
+          }
+          await api.applyCloud(token);
+          tasks.push("analyze");
         }
         const translated = record.source && prefs.autoTranslate && await invoke("read", id, "autoTranslate");
         if (tasks.length || translated) {
@@ -611,7 +628,12 @@ async function drain() {
     notifyQueue();
   }
 }
-document.addEventListener("beanpod-imported", (e) => queue(e.detail?.id));
+function acceptImported(detail) {
+  const id = detail?.id;
+  if (detail?.summarize === true || detail?.process === true || detail?.textOnly === false || detail?.audioAvailable === true) explicit.add(id);
+  queue(id);
+}
+document.addEventListener("beanpod-imported", (e) => acceptImported(e.detail));
 const mediaButton = button("音频与来源", () => {
   const record = ui.state.selected;
   if (!record) return;

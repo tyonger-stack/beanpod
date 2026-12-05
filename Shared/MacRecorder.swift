@@ -412,7 +412,7 @@ extension BeanStore {
         if settings.speakerDiarizationEnabled, recording.duration > 600, recording.segments.allSatisfy({ $0.speaker == nil }) {
             scheduleSpeakerFollowUp(id)
         }
-        if settings.autoProcess { process(id) }
+        if (recording.summary ?? "").isEmpty || settings.autoProcess { process(id) }
     }
     #endif
 

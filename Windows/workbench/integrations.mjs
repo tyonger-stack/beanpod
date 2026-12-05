@@ -1,5 +1,6 @@
 import { findTool, runTool } from './tools.mjs';
 import { mkdir, mkdtemp, readFile, writeFile, rename, readdir, rm, copyFile, realpath, stat } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
@@ -11,13 +12,69 @@ async function writeJSON(file, value) {
   try { await writeFile(tmp, JSON.stringify(value,null,2),{flag:'wx'}); await rename(tmp,file); }
   finally { await rm(tmp,{force:true}); }
 }
-export async function runLark(args, { cwd, executable = process.env.BEANPOD_LARK_CLI } = {}) {
+export async function runLark(args, { cwd, executable = process.env.BEANPOD_LARK_CLI, timeout = 120000, onStderr, raw = false } = {}) {
   const program = executable || await findTool('lark-cli');
   let output;
-  try { output = await runTool(program, args, { cwd, timeout: 120000 }); }
+  try { output = await runTool(program, args, { cwd, timeout, onStderr }); }
   catch (error) { try { const reply = JSON.parse(error.message.slice(error.message.indexOf('{'))); if (reply?.error) return reply; } catch {} throw error; }
+  if (raw) return output;
   try { return JSON.parse(output.slice(output.indexOf('{'))); }
   catch { throw new Error('飞书没有返回有效 JSON'); }
+}
+export function larkVerificationUrl(text) {
+  const match = String(text || '').match(/https:\/\/[^\s"'<>]+/);
+  if (!match) return null;
+  let url;
+  try { url = new URL(match[0].replace(/[),.;，。]+$/, '')); } catch { return null; }
+  if (url.username || url.password || url.protocol !== 'https:') return null;
+  const host = url.hostname;
+  if (host !== 'feishu.cn' && host !== 'larksuite.com' && !host.endsWith('.feishu.cn') && !host.endsWith('.larksuite.com')) return null;
+  return url.toString();
+}
+export function larkNeedsLogin(text) {
+  return /not logged in|resolvable open_id|logged-in user/.test(String(text || ''));
+}
+const setupWait = 11 * 60 * 1000;
+export async function configureLark({ run = runLark, open }) {
+  let pending = '';
+  let opened;
+  let result;
+  try {
+    result = await run(['config', 'init', '--new'], {
+      timeout: setupWait,
+      onStderr: chunk => {
+        pending = (pending + chunk).slice(-8000);
+        if (opened) return;
+        const url = larkVerificationUrl(pending);
+        if (url) opened = Promise.resolve(open(url));
+      },
+    });
+  } catch (error) {
+    if (/未找到 lark-cli/.test(String(error?.message || ''))) throw new Error('还没有安装飞书命令行工具。');
+    throw new Error('配置没有完成，可以再试一次。');
+  }
+  if (opened) await opened;
+  if (!result?.appId) throw new Error('配置没有完成，可以再试一次。');
+  return true;
+}
+export async function loginLark({ run = runLark, open }) {
+  let started;
+  try { started = await run(['auth', 'login', '--domain', 'minutes', '--no-wait', '--json'], { timeout: 60000 }); }
+  catch (error) {
+    if (/未找到 lark-cli/.test(String(error?.message || ''))) throw new Error('还没有安装飞书命令行工具。');
+    throw new Error('授权没有完成，可以再试一次。');
+  }
+  const url = larkVerificationUrl(started?.verification_url || '');
+  const code = started?.device_code;
+  if (!url) throw new Error('没有拿到飞书授权链接。');
+  if (typeof code !== 'string' || !/^[\w.-]{8,512}$/.test(code)) throw new Error('没有拿到飞书授权码。');
+  await open(url);
+  try { await run(['auth', 'login', '--device-code', code], { timeout: setupWait, raw: true }); }
+  catch (error) {
+    if (/未找到 lark-cli/.test(String(error?.message || ''))) throw new Error('还没有安装飞书命令行工具。');
+    throw new Error('授权没有完成，可以再试一次。');
+  }
+  return true;
 }
 export function parseMinute(item) {
   if (!item || typeof item.token !== 'string' || !/^[\w-]{1,200}$/.test(item.token)) return null;
@@ -44,16 +101,74 @@ async function firstFile(dir, extensions) {
   }
   return null;
 }
+export function larkWindowsAsset(release, arch = process.arch) {
+  const suffix = `windows-${arch === 'arm64' ? 'arm64' : 'amd64'}.zip`;
+  const assets = Array.isArray(release?.assets) ? release.assets : [];
+  const asset = assets.find(item => typeof item?.name === 'string' && item.name.startsWith('lark-cli-') && item.name.endsWith(suffix));
+  const url = asset?.browser_download_url;
+  if (typeof url !== 'string' || !url.startsWith('https://github.com/larksuite/cli/releases/download/')) throw new Error('没有找到适用于这台电脑的安装包。');
+  return url;
+}
+function extractZip(zip, dir) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('tar', ['-xf', zip, '-C', dir], { windowsHide: true });
+    child.on('error', () => reject(new Error('下载安装没有完成，可以再试一次。')));
+    child.on('close', code => code === 0 ? resolve() : reject(new Error('下载安装没有完成，可以再试一次。')));
+  });
+}
+export async function installLarkCli(toolsDir) {
+  const release = await fetch('https://api.github.com/repos/larksuite/cli/releases/latest', {
+    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'beanpod' },
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!release.ok) throw new Error('下载安装没有完成，可以再试一次。');
+  const url = larkWindowsAsset(await release.json());
+  const zipDir = await mkdtemp(path.join(os.tmpdir(), 'beanpod-lark-'));
+  try {
+    const downloaded = await fetch(url, { signal: AbortSignal.timeout(120000), redirect: 'follow' });
+    if (!downloaded.ok) throw new Error('下载安装没有完成，可以再试一次。');
+    const zip = path.join(zipDir, 'lark-cli.zip');
+    await writeFile(zip, Buffer.from(await downloaded.arrayBuffer()));
+    const unpacked = path.join(zipDir, 'unpacked');
+    await mkdir(unpacked, { recursive: true });
+    await extractZip(zip, unpacked);
+    const exe = await firstFile(unpacked, ['.exe']);
+    if (!exe || path.basename(exe).toLowerCase() !== 'lark-cli.exe') throw new Error('安装包里没有飞书命令行工具。');
+    await mkdir(toolsDir, { recursive: true });
+    const target = path.join(toolsDir, 'lark-cli.exe');
+    await copyFile(exe, target);
+    return target;
+  } catch (error) {
+    if (error?.message === '没有找到适用于这台电脑的安装包。' || error?.message === '安装包里没有飞书命令行工具。') throw error;
+    throw new Error('下载安装没有完成，可以再试一次。');
+  } finally { await rm(zipDir, { recursive: true, force: true }); }
+}
 export class Integrations {
   constructor(library, stateDir, { run = runLark } = {}) { this.library = library; this.stateDir = stateDir; this.run = run; this.queue = Promise.resolve(); this.listed = new Map(); }
   async minutes() {
+    try { return await this.listMinutes(); }
+    catch (error) {
+      const text = String(error?.message || '');
+      if (/未找到 lark-cli/.test(text)) throw new Error('还没有安装飞书命令行工具。');
+      if (/not configured/.test(text)) throw new Error('飞书命令行工具还没配置。');
+      if (larkNeedsLogin(text)) throw new Error('还没授权读取飞书妙记。');
+      throw error;
+    }
+  }
+  async listMinutes() {
     const mapping = await json(path.join(this.stateDir, 'feishu.json')) || {};
     let pageToken; const result = [];
     for (let page = 0; page < 4; page++) {
       const args = ['minutes', '+search', '--owner-ids', 'me', '--start', new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10), '--page-size', '30', '--format', 'json'];
       if (pageToken) args.push('--page-token', pageToken);
       const reply = await this.run(args);
-      if (reply.error) throw new Error(reply.error.message || '飞书未登录或缺少权限');
+      if (reply.error) {
+        const type = String(reply.error.type || '');
+        const message = String(reply.error.message || '');
+        if (type === 'config' || message === 'not configured') throw new Error('飞书命令行工具还没配置。');
+        if (type === 'auth' || type === 'authorization' || larkNeedsLogin(message)) throw new Error('还没授权读取飞书妙记。');
+        throw new Error(message || '飞书未登录或缺少权限');
+      }
       for (const item of reply.data?.items || []) { const minute = parseMinute(item); if (minute) { this.listed.set(minute.token, minute); result.push({ ...minute, imported: mapping[minute.token] || null }); } }
       pageToken = reply.data?.page_token; if (!reply.data?.has_more || !pageToken) break;
     }
@@ -171,6 +286,17 @@ Download the finished MP4 to out/final.mp4 inside this job folder. Then write re
 export function registerIntegrations({ handle, library, app, mainWindow, preferences = () => ({}) }) {
   const service = new Integrations(library, path.join(app.getPath('userData'), 'integrations'));
   handle('workbench:minutes', () => service.minutes());
+  handle('workbench:installLark', async () => {
+    const exe = await installLarkCli(path.join(app.getPath('userData'), 'tools'));
+    process.env.BEANPOD_LARK_CLI = exe;
+    return true;
+  });
+  const openLarkPage = async url => {
+    const { shell } = await import('electron');
+    await shell.openExternal(url);
+  };
+  handle('workbench:configureLark', () => configureLark({ open: openLarkPage }));
+  handle('workbench:loginLark', () => loginLark({ open: openLarkPage }));
   handle('workbench:pullMinute', token => service.pullMinute(token));
   handle('workbench:video', (id, options) => service.video(id, options));
   handle('workbench:jobs', () => service.jobs());
@@ -187,7 +313,7 @@ export function registerIntegrations({ handle, library, app, mainWindow, prefere
     const due = !wasEnabled || Date.now() - lastSync >= 30 * 60000; wasEnabled = enabled;
     if (!enabled || !due || syncing) return;
     syncing = true; lastSync = Date.now();
-    try { for (const imported of await service.syncMinutes()) { const target = mainWindow(); if (target && !target.isDestroyed()) target.webContents.send('workbench:shortcut', { type: 'feishuImported', id: imported.id }); } }
+    try { for (const imported of await service.syncMinutes()) { const target = mainWindow(); if (target && !target.isDestroyed()) target.webContents.send('workbench:shortcut', { type: 'feishuImported', id: imported.id, ...(imported.imported !== false && imported.textOnly === false ? { process: true } : {}) }); } }
     catch (error) { const target = mainWindow(); if (target && !target.isDestroyed()) target.webContents.send('workbench:shortcut', { type: 'feishuSyncError', message: error.message }); }
     finally { syncing = false; }
   };

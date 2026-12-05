@@ -27,7 +27,8 @@ export async function findTool(name) {
     dirs.push(
       path.join(process.env.LOCALAPPDATA, "Microsoft", "WinGet", "Links"),
     );
-  if (win && process.env.APPDATA) dirs.push(path.join(process.env.APPDATA,"npm"));
+  if (win && process.env.APPDATA) dirs.push(path.join(process.env.APPDATA,"npm"), path.join(process.env.APPDATA, "beanpod-windows", "tools"));
+  if (process.env.BEANPOD_USER_DATA_DIR) dirs.push(path.join(process.env.BEANPOD_USER_DATA_DIR, "tools"));
   const packageName={claude:"@anthropic-ai/claude-code",codex:"@openai/codex",openclaw:"openclaw","lark-cli":"@larksuite/cli"}[name];
   if (name === "lark-cli")
     dirs.unshift(

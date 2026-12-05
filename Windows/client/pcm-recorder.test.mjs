@@ -10,6 +10,17 @@ function recorder() {
   return { target, clips };
 }
 
+test('dropPendingCaption forgets the in-progress window so the next clip starts now', () => {
+  const { target, clips } = recorder();
+  target.addSamples(new Float32Array(8000).fill(0.2));
+  assert.equal(clips.length, 1);
+  target.dropPendingCaption();
+  target.addSamples(new Float32Array(8000).fill(0.2));
+  assert.equal(clips.length, 2);
+  assert.equal(clips[1].start, 0.5);
+  assert.equal(clips[1].bytes, 44 + 8000 * 2);
+});
+
 test('first caption leaves after half a second and the next waits for 0.6 seconds of new audio', () => {
   const { target, clips } = recorder();
   target.addSamples(new Float32Array(8000).fill(0.2));

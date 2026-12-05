@@ -24,7 +24,12 @@ function setClock(clock, running) {
 export function installRecording({ api, status, refresh, discardSaved, deviceCommand }) {
   const $ = id => document.getElementById(id);
   const record = $('record'), source = $('capture-source'), player = $('player');
-  const imported = item => document.dispatchEvent(new CustomEvent('beanpod-imported', { detail: { id: item.id } }));
+  const summaryReady = item => {
+    const text = typeof item?.transcript === 'string' ? item.transcript.trim() : '';
+    const summary = typeof item?.summary === 'string' ? item.summary.trim() : '';
+    return text.length >= 8 && !summary && !['open', 'paused', 'failed'].includes(item?.transcriptRun) && item?.transcriptPartial !== true;
+  };
+  const imported = item => document.dispatchEvent(new CustomEvent('beanpod-imported', { detail: { id: item.id, process: true, ...(summaryReady(item) ? { summarize: true } : {}) } }));
   const keep = createKeepCard(discardSaved, imported);
   let local = null;
   let remote = { connected: false, phase: 'idle', marks: [], clock: newClock() };
@@ -54,8 +59,30 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
       session.segments = session.assistance.segments;
       for (const source of previous) session.assistance.append(source);
     }
-    if (session.liveEnabled) { session.note = '正在准备字幕…'; warmLive(); pumpLive(session); }
-    else session.captionQueue = [];
+    if (session.liveEnabled) holdForWarmup(session);
+    else { session.warming = false; session.captionQueue = []; if (session.note === warmupNote) session.note = ''; }
+  }
+  const warmupNote = '录音已经开始。字幕还在预热，现在说的话都会留下。';
+  const readyNote = '可以说话了。停一下就会出字。';
+  function hasCaption(session) {
+    return Boolean(session.provisional?.text?.trim()) || (session.segments || []).some(segment => segment.text?.trim());
+  }
+  function clearPrompt(session) {
+    if (session.note === warmupNote || session.note === readyNote) session.note = '';
+  }
+  function holdForWarmup(session) {
+    if (session.warm) { if (!session.warming) pumpLive(session); return; }
+    session.warming = true;
+    if (!hasCaption(session)) session.note = warmupNote;
+    session.warm = (api.warmTranscribe?.() ?? Promise.resolve(false)).catch(() => false).finally(() => {
+      session.warming = false;
+      session.warmupUntil = elapsed(session.clock);
+      session.recorder?.dropPendingCaption?.();
+      if (session.liveEnabled === false) return;
+      if (!hasCaption(session)) session.note = readyNote;
+      render();
+      pumpLive(session);
+    });
   }
   function appendTranscript(session, result, start, boundary, clipSeconds) {
     if (!acceptingCaptions(session.phase)) return;
@@ -65,6 +92,7 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
     if (result.segments?.length) result.segments.forEach(segment => append({ ...segment, start: start + segment.start, end: Number.isFinite(segment.end) ? start + segment.end : clipEnd, ...(Array.isArray(segment.words) ? { words: segment.words.map(word => ({ ...word, start: start + word.start, end: start + word.end })) } : {}) }));
     else if (result.text) append({ start, end: clipEnd, text: result.text });
     if (result.speakers) session.speakers = result.speakers;
+    if (hasCaption(session)) clearPrompt(session);
     render();
   }
   function captionText(result) {
@@ -77,7 +105,8 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
     return session.provisional ? [...base, session.provisional] : base;
   }
   function enqueueLive(session, bytes, start, committed = true) {
-    if (session.liveEnabled === false || !api.liveTranscribe) return;
+    if (session.warming || session.liveEnabled === false || !api.liveTranscribe) return;
+    if (Number.isFinite(session.warmupUntil) && start < session.warmupUntil - 0.05) return;
     const job = { bytes, start, asrPrepared: session.recorder?.asrPrepared === true, boundary: session.captionBoundary || 0, committed: committed !== false, phrase: session.captionPhrase || 0 };
     if (job.committed) session.captionPhrase = job.phrase + 1;
     const queue = session.captionQueue ||= [];
@@ -86,10 +115,9 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
     pumpLive(session);
   }
   function pumpLive(session) {
-    if (session.captionBusy || !session.captionQueue?.length || !acceptingCaptions(session.phase)) return;
+    if (session.warming || session.captionBusy || !session.captionQueue?.length || !acceptingCaptions(session.phase)) return;
     const job = session.captionQueue.shift();
     session.captionBusy = true;
-    session.note = '正在实时转写…';
     void api.liveTranscribe(job.bytes, false, job.asrPrepared === true).then(result => {
       if (!acceptingCaptions(session.phase)) return;
       if (!job.committed && job.phrase !== (session.captionPhrase || 0)) return;
@@ -99,6 +127,7 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
       } else {
         const text = captionText(result);
         if (text) session.provisional = { start: job.start, text, boundary: job.boundary };
+        if (hasCaption(session)) clearPrompt(session);
         render();
       }
     }).catch(error => {
@@ -107,9 +136,6 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
       session.captionBusy = false;
       pumpLive(session);
     });
-  }
-  function warmLive() {
-    void api.warmTranscribe?.().catch(() => {});
   }
   function render() {
     const session = current();
@@ -192,7 +218,7 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
     await drainLive(session);
     let item;
     const captions = session.mode === 'microphone' || session.mode === 'xiaomi' ? savedCaptions(session) : null;
-    try { item = await api.saveCapture(session.bytes, session.clock.seconds, session.mode, session.marks, captions); }
+    try { item = await api.saveCapture(session.bytes, session.clock.seconds, session.mode, session.marks, captions, session.warmupUntil || 0); }
     catch (error) {
       session.phase = 'retry'; render();
       status('录音保存失败，可重试：' + error.message);
@@ -290,8 +316,10 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
         await save(session);
       } catch (error) { fail(error); }
     };
+    session.warming = true;
+    session.note = warmupNote;
     local = session; setClock(session.clock, true); render(); startTicks();
-    void api.capturePreferences?.().then(prefs => { if (local !== session) return; configureLive(session, prefs); render(); }).catch(fail);
+    void api.capturePreferences?.().then(prefs => { if (local !== session) return; configureLive(session, prefs); render(); }).catch(error => { session.warming = false; fail(error); });
   }
   const stopLiveEvents = api.onDeviceEvent?.(message => {
     if (message.type === 'live-error') { remote.note = '实时转写暂不可用：' + message.message; render(); return; }
@@ -308,6 +336,7 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
         session.levels.push(Math.min(1, Math.sqrt(power) * 4)); session.levelTotal++;
       }
       session.levels = session.levels.slice(-512); render();
+      if (session.warming) return;
       const queue = session.captionQueue ||= [];
       const phrase = session.captionPhrase || 0;
       session.captionPhrase = phrase + 1;
@@ -355,8 +384,9 @@ export function installRecording({ api, status, refresh, discardSaved, deviceCom
         remote.connected = connected;
         remote.phase = phase; setClock(remote.clock, phase === 'recording');
         const session = remote;
-        void api.warmTranscribe?.().catch(() => {});
-        void api.capturePreferences?.().then(prefs => { if (remote === session) { configureLive(session, prefs); render(); } }).catch(fail);
+        session.warming = true;
+        if (!hasCaption(session)) session.note = warmupNote;
+        void api.capturePreferences?.().then(prefs => { if (remote === session) { configureLive(session, prefs); render(); } }).catch(error => { session.warming = false; fail(error); });
         startTicks();
       }
       render();

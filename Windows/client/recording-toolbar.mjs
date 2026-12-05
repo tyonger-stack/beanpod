@@ -78,16 +78,19 @@ export function installRecordingToolbar(ui, scenes) {
   more.body.append(restart);
   const cloud = $('cloud-retranscribe');
   if (cloud) { cloud.textContent = '交给云端重转'; more.body.append(cloud); }
-  const relabel = button('record-relabel-speakers', '重新区分说话人…', () => {
+  const relabel = button('record-relabel-speakers', '区分说话人', () => {
     if (state.dirty || state.saving) throw new Error('请先保存更改。');
     const id = state.selected.id;
     const revision = state.editRevision;
+    const labeled = Array.isArray(state.selected?.segments) && state.selected.segments.some(segment => Number.isInteger(segment?.speaker));
     const dialog = element('dialog');
     dialog.id = 'speaker-relabel-dialog';
     dialog.setAttribute('aria-labelledby', 'speaker-relabel-title');
     dialog.setAttribute('aria-describedby', 'speaker-relabel-description');
-    const title = element('h2', '重新区分说话人'); title.id = 'speaker-relabel-title';
-    const description = element('p', '将使用本机音频重新分组，替换已有说话人标记和姓名。文字、时间戳、翻译和笔记保持不变。');
+    const title = element('h2', labeled ? '重新区分说话人' : '区分说话人'); title.id = 'speaker-relabel-title';
+    const description = element('p', labeled
+      ? '将使用本机音频重新分组，替换已有说话人标记和姓名。文字、时间戳、翻译和笔记保持不变。'
+      : '将使用本机音频按说话人分段，标到现有句子上。文字、时间戳、翻译和笔记保持不变。');
     description.id = 'speaker-relabel-description';
     const form = element('form');
     const modeLabel = element('label', '说话人数 ');
@@ -103,7 +106,7 @@ export function installRecordingToolbar(ui, scenes) {
     const error = element('p'); error.id = 'speaker-relabel-error'; error.setAttribute('role', 'alert');
     const controls = element('footer');
     const cancel = element('button', '取消'); cancel.type = 'button'; cancel.id = 'speaker-relabel-cancel'; cancel.onclick = () => dialog.close();
-    const confirm = element('button', '重新区分'); confirm.type = 'submit'; confirm.id = 'speaker-relabel-confirm';
+    const confirm = element('button', labeled ? '重新区分' : '开始区分'); confirm.type = 'submit'; confirm.id = 'speaker-relabel-confirm';
     controls.append(cancel, confirm);
     mode.onchange = () => { countLabel.hidden = count.disabled = mode.value !== 'fixed'; error.textContent = ''; if (!count.disabled) count.focus(); };
     form.onsubmit = event => {
@@ -194,8 +197,11 @@ export function installRecordingToolbar(ui, scenes) {
     for (const [format] of formats) $('record-export-' + format).hidden = !item?.audioAvailable;
     source.hidden = copySource.hidden = !item?.source;
     reveal.hidden = !item?.audioAvailable;
-    relabel.hidden = !item?.audioAvailable || !Array.isArray(item.segments) || !item.segments.length || !item.segments.every((segment, index) =>
+    const segmentsReady = item?.audioAvailable && Array.isArray(item.segments) && item.segments.length > 0 && item.segments.every((segment, index) =>
       segment && Number.isFinite(segment.start) && segment.start >= 0 && typeof segment.text === 'string' && (index === 0 || segment.start >= item.segments[index - 1].start));
+    const labeled = segmentsReady && item.segments.some(segment => Number.isInteger(segment?.speaker));
+    relabel.hidden = !segmentsReady;
+    relabel.textContent = labeled ? '重新区分说话人' : '区分说话人';
     relabel.disabled = busy || state.dirty;
     deleteDevice.hidden = !deviceFileIdentity(item);
     deleteDevice.disabled = !device.connected || device.busy;

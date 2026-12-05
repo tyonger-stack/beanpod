@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { Integrations, parseMinute, cleanFeishuTranscript, runLark } from './integrations.mjs';
+import { Integrations, parseMinute, cleanFeishuTranscript, runLark, larkWindowsAsset, larkVerificationUrl, larkNeedsLogin, configureLark, loginLark } from './integrations.mjs';
 import { RecordingLibrary } from '../library/index.mjs';
 
 async function setup(t, run) {
@@ -67,6 +67,50 @@ test('CLI runner handles JSON stdout and failure without shell interpolation', a
   assert.equal(cleanFeishuTranscript('plain text'), 'plain text');
 });
 test('Feishu automatic sync records first baseline then imports only newly appearing minutes',async t=>{let tokens=['old'];const run=async(args,options)=>{if(args.includes('+search'))return {data:{items:tokens.map(token=>({token,display_info:token}))}};if(args.includes('+download'))return {error:{subtype:'missing_scope'}};await writeFile(path.join(options.cwd,'text.txt'),'source transcript');return {data:{}};};const {library,service}=await setup(t,run);assert.deepEqual(await service.syncMinutes(),[]);tokens=['old','new'];assert.equal((await service.syncMinutes()).length,1);assert.equal((await service.syncMinutes()).length,0);const records=await library.list();assert.equal(records.length,1);assert.equal(records[0].feishuToken,'new');assert.equal(records[0].feishuOriginalTranscript,'source transcript');});
+test('unconfigured and logged-out Feishu errors become setup steps', async t => {
+  const missing = await setup(t, async () => ({ error: { type: 'config', message: 'not configured' } }));
+  await assert.rejects(missing.service.minutes(), /飞书命令行工具还没配置/);
+  const loggedOut = await setup(t, async () => ({ error: { type: 'auth', message: 'not logged in' } }));
+  await assert.rejects(loggedOut.service.minutes(), /还没授权读取飞书妙记/);
+  const configuredOnly = await setup(t, async () => ({ error: { type: 'validation', message: '--owner-ids: "me" requires a logged-in user with a resolvable open_id' } }));
+  await assert.rejects(configuredOnly.service.minutes(), /还没授权读取飞书妙记/);
+  assert.equal(larkNeedsLogin('logged-in user'), true);
+  assert.equal(larkVerificationUrl('打开 https://open.feishu.cn/page/cli?user_code=ABCD-EFGH 。'), 'https://open.feishu.cn/page/cli?user_code=ABCD-EFGH');
+  assert.equal(larkVerificationUrl('https://evil.example/open.feishu.cn'), null);
+  const opened = [];
+  await configureLark({
+    open: url => opened.push(url),
+    run: async (args, options) => {
+      assert.deepEqual(args, ['config', 'init', '--new']);
+      options.onStderr('请打开 https://open.feishu.cn/page/cli?user_code=ABCD-EFGH\n');
+      return { appId: 'cli_test', brand: 'feishu' };
+    },
+  });
+  await loginLark({
+    open: url => opened.push(url),
+    run: async args => {
+      if (args.includes('--no-wait')) return { verification_url: 'https://accounts.feishu.cn/oauth?user_code=WXYZ1234', device_code: 'device-code-1' };
+      assert.deepEqual(args, ['auth', 'login', '--device-code', 'device-code-1']);
+      return 'ok';
+    },
+  });
+  assert.deepEqual(opened, ['https://open.feishu.cn/page/cli?user_code=ABCD-EFGH', 'https://accounts.feishu.cn/oauth?user_code=WXYZ1234']);
+  await assert.rejects(loginLark({ open() {}, run: async () => ({ verification_url: 'https://evil.example/login', device_code: 'device-code-1' }) }), /授权链接/);
+});
+test('missing lark-cli is reported as not installed', async t => {
+  const { service } = await setup(t, async () => { throw new Error('未找到 lark-cli。请先安装并将它加入 PATH，然后重新打开密盒助手。'); });
+  await assert.rejects(service.minutes(), /还没有安装飞书命令行工具/);
+});
+test('Windows lark-cli download uses the official release for this CPU', () => {
+  const release = { assets: [
+    { name: 'lark-cli-1.0.100-windows-arm64.zip', browser_download_url: 'https://github.com/larksuite/cli/releases/download/v1.0.100/lark-cli-1.0.100-windows-arm64.zip' },
+    { name: 'lark-cli-1.0.100-windows-amd64.zip', browser_download_url: 'https://github.com/larksuite/cli/releases/download/v1.0.100/lark-cli-1.0.100-windows-amd64.zip' },
+    { name: 'notes.txt', browser_download_url: 'https://example.com/notes.txt' },
+  ] };
+  assert.equal(larkWindowsAsset(release, 'x64'), release.assets[1].browser_download_url);
+  assert.equal(larkWindowsAsset(release, 'arm64'), release.assets[0].browser_download_url);
+  assert.throws(() => larkWindowsAsset({ assets: [{ name: 'lark-cli-1.0.100-windows-amd64.zip', browser_download_url: 'https://example.com/lark-cli.zip' }] }, 'x64'), /安装包/);
+});
 test('CLI nonzero exit never accepts success JSON from stdout or stderr',async()=>{
  for(const stream of ['log','error']) await assert.rejects(runLark(['-e',`console.${stream}(JSON.stringify({data:{ok:true}}));process.exit(7)`],{executable:process.execPath}));
 });

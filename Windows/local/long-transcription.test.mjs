@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { fillSpeakers, hasSpeech, isFiller, liveCaptionPlan, longRecordingSeconds, mergeResume, resumePoint, sentenceChunks, serialQueue } from './long-transcription.mjs';
+import { fillSpeakers, hasSpeech, isFiller, liveCaptionPlan, longRecordingSeconds, mergeResume, resumePoint, sentenceChunks, serialQueue, withWarmupGap } from './long-transcription.mjs';
 import { RecordingLibrary } from '../library/index.mjs';
 import { runTool } from '../workbench/tools.mjs';
 
@@ -29,6 +29,18 @@ test('long recordings split at pauses into sentences of at most 15 seconds', () 
   for (const chunk of chunks) assert.ok(chunk.end - chunk.start <= 15 * rate);
   const firstCut = chunks[0].end / rate;
   assert.ok(firstCut > 13 && firstCut < 14, `cut at ${firstCut}s should land inside the second pause`);
+});
+
+test('warmup forces an offline gap at the start of a live transcript', () => {
+  const plan = liveCaptionPlan([
+    { start: 6, end: 35, text: '预热后继续讲。' },
+    { start: 35, end: 58, text: '收尾。' },
+  ], 60);
+  assert.equal(plan.useLive, true);
+  assert.equal(plan.gaps.length, 0);
+  const next = withWarmupGap(plan, 6, 60);
+  assert.deepEqual(next.gaps[0], { start: 0, end: 6, force: true });
+  assert.equal(withWarmupGap(plan, 0.2, 60), plan);
 });
 
 test('silence and filler words are skipped', () => {

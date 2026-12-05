@@ -123,6 +123,12 @@ export class PCMRecorder {
     if (rest.length >= Math.round(rate * FIRST_SECONDS)) this.emitCaption(final);
   }
   flushClip() { this.emitCaption(true); }
+  /** Drop the in-progress live caption window so the next clip starts at the current recording time. */
+  dropPendingCaption() {
+    this.clip = [];
+    this.clipSamples = 0;
+    this.previewSamples = 0;
+  }
   snapshot(start, end) {
     if (!this.asrChunks) throw new Error('Snapshot retention is disabled');
     const chunks = [];

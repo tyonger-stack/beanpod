@@ -16,7 +16,9 @@ const state = { detail: 'transcript', trashBusy: false, route: { kind: 'all' }, 
 
 for (const element of document.querySelectorAll('[data-symbol]')) element.innerHTML = symbol(element.dataset.symbol);
 function status(message) { $('status').textContent = message; }
-async function action(fn) { try { await fn(); } catch (error) { status(`操作失败：${error.message}`); } }
+let leaving = false;
+window.addEventListener('beforeunload', () => { leaving = true; });
+async function action(fn) { try { await fn(); } catch (error) { if (!leaving) status(`操作失败：${error.message}`); } }
 function discard() { return !state.dirty || window.confirm('有未保存的更改。是否放弃这些更改？'); }
 let libraryView;
 let pendingSave;
@@ -175,7 +177,7 @@ function applySelectedUpdate(item) {
   drawStar();
   drawRecordOrganization();
 }
-async function imported(fn) { if (state.trashBusy) return; if (!discard()) return; const revision = state.editRevision; const item = await fn(); if (item) { if (state.editRevision === revision) state.dirty = false; await refresh(item.id); if (!item.textOnly || item.transcript?.trim()) document.dispatchEvent(new CustomEvent('beanpod-imported', { detail: item })); status('已保存到本地资料库。'); } }
+async function imported(fn) { if (state.trashBusy) return; if (!discard()) return; const revision = state.editRevision; const item = await fn(); if (item) { if (state.editRevision === revision) state.dirty = false; await refresh(item.id); if (!item.textOnly || item.transcript?.trim()) document.dispatchEvent(new CustomEvent('beanpod-imported', { detail: item.textOnly ? item : { ...item, process: true } })); status('已保存到本地资料库。'); } }
 $('search').oninput = drawList;
 for (const button of document.querySelectorAll('[data-quick]')) button.onclick = () => {
   state.quick = button.dataset.quick;
@@ -470,11 +472,29 @@ async function cloudAction(kind, numSpeakers, cloudOptions) {
   try {
     const token = kind === 'speakerRelabel' ? await api.runSpeakerRelabel(id, numSpeakers)
       : await api.runCloud(id, kind, kind === 'rewrite' ? { mode: $('rewrite-mode').value, extra: $('rewrite-extra').value } : kind === 'transcribe' ? cloudOptions : undefined);
+    if (token == null) return;
     if (state.selected?.id !== id || state.editRevision !== revision || state.dirty) { await api.cancelCloud(); status('资料已切换或正文已修改，返回结果已丢弃。'); return; }
-    const saved = await api.applyCloud(token);
+    let saved = await api.applyCloud(token);
     const unchanged = state.selected?.id === id && state.editRevision === revision && !state.dirty;
     if (unchanged) applySelectedUpdate(saved);
     await refresh();
+    if (kind === 'transcribe' && unchanged && (saved.transcript || '').trim().length >= 8 && !(saved.summary || '').trim() && !transcriptRunOf(saved)) {
+      state.transcribingId = null;
+      drawList();
+      status('转写已完成，正在整理纪要…');
+      try {
+        const noteToken = await api.runCloud(id, 'analyze');
+        if (noteToken == null) return;
+        if (state.selected?.id !== id || state.editRevision !== revision || state.dirty) { await api.cancelCloud(); status('正文已修改，纪要未整理。'); return; }
+        saved = await api.applyCloud(noteToken);
+        if (state.selected?.id === id && state.editRevision === revision && !state.dirty) applySelectedUpdate(saved);
+        await refresh();
+        status('纪要已整理。');
+      } catch (error) {
+        status('转写已完成。纪要还没整理好：' + error.message);
+      }
+      return;
+    }
     if (!(kind === 'transcribe' && (state.speakerPhase === 'diarizing' || state.speakerPhase === 'speakers' || state.speakerPhase === 'speakers-queued'))) {
       status(!unchanged ? '结果已保存，之后的编辑仍未保存。' : kind === 'speakerRelabel' ? '说话人标记已更新。' : kind === 'transcribe' ? '转写已完成。' : kind === 'rewrite' ? '改写已保存。' : '整理结果已保存。');
     }
@@ -490,7 +510,7 @@ api.onTranscriptProgress?.(update => {
   if (state.selected?.id === update.id && !state.dirty && !state.saving && update.transcript) applySelectedUpdate({ ...state.selected, transcript: update.transcript, segments: update.segments, speakers: update.speakers, transcribedBy: update.transcribedBy, transcriptRun: update.transcriptRun, transcriptPartial: false });
   document.dispatchEvent(new CustomEvent('beanpod-transcript-mark'));
   if (update.phase === 'partial') status(`正在转写，已保存 ${update.segments.length} 句…`);
-  if (update.phase === 'transcribed') status('转写已完成。');
+  if (update.phase === 'transcribed' && !state.cloudBusy) status('转写已完成。');
   if (update.phase === 'speakers-queued') status('文字稿已保存，说话人区分在后台排队，前一条做完就开始。');
   if (update.phase === 'diarizing') status('文字稿已保存，正在后台区分说话人…');
   if (update.phase === 'speakers') status('说话人已标好。');

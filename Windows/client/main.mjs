@@ -15,7 +15,7 @@ import os from 'node:os';
 import { installDeviceController } from './device-controller.mjs';
 import { randomUUID } from 'node:crypto';
 import { runQwenDiarization, runSpeakerRelabel, validateSpeakerCount } from '../local/speaker-diarization.mjs';
-import { fillCaptionGaps, fillSpeakers, liveCaptionPlan, longRecordingSeconds, mergeResume, resumePoint, serialQueue, speakerTimeline, transcribeBySentences } from '../local/long-transcription.mjs';
+import { fillCaptionGaps, fillSpeakers, liveCaptionPlan, longRecordingSeconds, mergeResume, resumePoint, serialQueue, speakerTimeline, transcribeBySentences, withWarmupGap } from '../local/long-transcription.mjs';
 import { transcribeFile, analyzeTranscript, testModel } from '../cloud/index.mjs';
 import { localizeDialog, translateUI, resolveLanguage } from './i18n-core.mjs';
 import { registerGetSeed } from '../getseed/main.mjs';
@@ -685,8 +685,10 @@ async function registerIPC() {
       pendingResult = { token, id, revision, sourceTranscript, ...(sourceSpeakerState !== undefined ? { sourceSpeakerState } : {}), material, patch, ...(kind === 'analyze' ? { polish: { source: item, config, mode: preferences.transcriptAssist, vocabulary: preferences.corrections } } : {}), generation: resultGeneration };
       return token;
     } catch (error) {
-      if (kind === 'transcribe' && error?.message !== '已取消重新转写' && (cloudStop === 'paused' || !controller.signal.aborted)) await markTranscriptRun(id, cloudStop === 'paused' ? 'paused' : 'failed');
-      if (controller.signal.aborted) throw new Error('请求已取消或超时');
+      if (quitting) return null;
+      const cancelled = controller.signal.aborted || /操作已取消/.test(String(error?.message || ''));
+      if (kind === 'transcribe' && error?.message !== '已取消重新转写' && (cloudStop === 'paused' || !cancelled)) await markTranscriptRun(id, cloudStop === 'paused' ? 'paused' : 'failed');
+      if (cancelled) throw new Error('请求已取消或超时');
       throw error;
     } finally { clearTimeout(timer); cloudRequest = null; transcriptBusy.delete(id); if (activeCloudId === id) activeCloudId = null; }
   });
@@ -869,24 +871,26 @@ async function registerIPC() {
     await library.exportAudio(idValue(id), result.filePath);
     return true;
   });
-  handle('library:saveCapture', async (bytes, duration, mode = 'microphone', marks = [], captions = null) => {
+  handle('library:saveCapture', async (bytes, duration, mode = 'microphone', marks = [], captions = null, warmupUntil = 0) => {
     if (!['microphone', 'system', 'both', 'xiaomi'].includes(mode)) throw new Error('Invalid capture source');
     if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > 256 * 1024 * 1024 || !Number.isFinite(duration) || duration < 0) throw new Error('Invalid recording');
-    const plan = (mode === 'microphone' || mode === 'xiaomi') && Array.isArray(captions) ? liveCaptionPlan(captions, duration) : { useLive: false, segments: [], gaps: [] };
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'beanpod-capture-'));
-    try {
-      const source = path.join(dir, 'recording.wav');
-      await writeFile(source, bytes);
-      const title = `${({ microphone: '麦克风', system: '系统声音', both: '麦克风与系统声音', xiaomi: '小米遥控器' })[mode]}录音 ${new Date().toLocaleString()}`;
-      let item = await library.importAudio(source, { title, duration, origin: mode, marks, ...(plan.useLive ? { transcript: plan.segments.map(segment => segment.text).join('\n'), segments: plan.segments, transcribedBy: '实时字幕' } : {}) });
-      if (plan.useLive && plan.gaps.length) {
+      const planned = (mode === 'microphone' || mode === 'xiaomi') && Array.isArray(captions) ? liveCaptionPlan(captions, duration) : { useLive: false, segments: [], gaps: [] };
+      const plan = withWarmupGap(planned, warmupUntil, duration);
+      const dir = await mkdtemp(path.join(os.tmpdir(), 'beanpod-capture-'));
+      try {
+        const source = path.join(dir, 'recording.wav');
+        await writeFile(source, bytes);
+        const title = `${({ microphone: '麦克风', system: '系统声音', both: '麦克风与系统声音', xiaomi: '小米遥控器' })[mode]}录音 ${new Date().toLocaleString()}`;
+        let item = await library.importAudio(source, { title, duration, origin: mode, marks, ...(plan.useLive ? { transcript: plan.segments.map(segment => segment.text).join('\n'), segments: plan.segments, transcribedBy: '实时字幕' } : {}) });
+        if (plan.useLive && plan.gaps.length) {
         try {
           const config = await getASRConfig();
           const filled = await fillCaptionGaps(await library.audioPath(item.id), plan.segments, plan.gaps, config);
           item = await library.update(item.id, { transcript: filled.map(segment => segment.text).join('\n'), segments: filled });
         } catch { /* 空档没补上时，已经听到的字幕仍然留着。 */ }
       }
-      if (plan.useLive && preferences.qwenSpeakerDiarization === true && Number(item.duration) > longRecordingSeconds) {
+      const unlabeled = preferences.qwenSpeakerDiarization === true && Array.isArray(item.segments) && item.segments.length > 0 && !item.segments.some(segment => Number.isInteger(segment?.speaker));
+      if (plan.useLive && unlabeled) {
         const config = await getASRConfig().catch(() => null);
         if (config?.provider === 'qwen-asr') scheduleSpeakerLabels(item.id, config);
       }
@@ -978,7 +982,7 @@ async function bundledWhisper() {
   if (executable && (await stat(modelPath).catch(()=>null))?.isFile()) return { provider:'whisper',executable,modelPath };
   return null;
 }
-app.on('before-quit', () => {quitting=true;stopLocalCLIs();});
+app.on('before-quit', () => { quitting = true; cloudRequest?.abort(); stopLocalCLIs(); });
 app.on('before-quit', () => modelDownload?.abort());
 app.on('before-quit', stopAsrServer);
 app.whenReady().then(async () => {
